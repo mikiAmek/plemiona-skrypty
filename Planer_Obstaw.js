@@ -1,4 +1,4 @@
-/* Planer obstaw v1.1.0 — niezależny prototyp do testów na Beta zz1.
+/* Planer obstaw v1.1.1 — niezależny prototyp do testów na Beta zz1.
  * Odczytuje wyłącznie aktualną tabelę masowego wsparcia. Nie wysyła rozkazów,
  * nie zaznacza wiosek za gracza, nie pobiera danych z sieci.
  * Na profilu wioski jawne uruchomienie otwiera natywny ekran wsparcia dla tego celu.
@@ -7,7 +7,7 @@
  */
 (function () {
     'use strict';
-    const VERSION = '1.1.0';
+    const VERSION = '1.1.1';
     const STORAGE = 'planer-obstaw.settings.v1';
     const PANEL = 'po-planner-v1';
     const UNITS = ['spear', 'sword', 'archer', 'heavy', 'spy'];
@@ -193,8 +193,8 @@
         const batchTotals=zeros();
         batch.rows.forEach(r=>{const tr=el('tr');tr.append(el('td',r.name),el('td',r.dist.toFixed(2)));model.units.forEach(u=>{tr.append(el('td',fmt(r.send[u])));batchTotals[u]+=r.send[u];});const times=model.units.filter(u=>r.send[u]>0).map(u=>r.times[u]);tr.append(el('td',times.some(t=>t==null)?'brak danych':dateText(opts.now+Math.max(...times))));table.append(tr);});
         const total=el('tr');total.append(el('th','Razem'),el('td',''));model.units.forEach(u=>total.append(el('th',fmt(batchTotals[u]))));total.append(el('td',''));table.append(total);scroll.append(table);body.append(scroll,el('p','* Przewidywane dotarcie przy wysłaniu w chwili generowania. Weryfikuj w grze.',{class:'po-note'}));
-        body.append(el('p','Zaznacz ręcznie w grze wioski z tej partii. „Wpisz” zastępuje wojska w zaznaczonych wioskach tej partii; nie zaznacza wiosek i nie wysyła wojsk.',{class:'po-note'}));
-        const a=el('div',null,{class:'po-actions'});body.append(a);button(a,'Wpisz do zaznaczonych wiosek',()=>applyBatch(batch));
+        body.append(el('p','Kliknij w grze All / Wybierz wszystkie. „Wpisz plan” uzupełnia wybrane przez planer wioski, a pozostałe aktywne pola zeruje (także jednostki spoza planu). Nie zaznacza wiosek i nie wysyła wojsk.',{class:'po-note'}));
+        const a=el('div',null,{class:'po-actions'});body.append(a);button(a,'Wpisz plan do formularza',()=>applyBatch(batch));
         button(a,'Pokaż plan do skopiowania',()=>{const t=el('textarea',null,{readonly:'',rows:'8','aria-label':'Plan obstawy'});t.style.width='100%';t.value=`Cel: ${targetKey}\nPartia: ${batch.name}\n`+batch.rows.map(r=>`${r.xy.join('|')} | ${model.units.filter(u=>r.send[u]>0).map(u=>LABEL[u]+': '+r.send[u]).join(', ')}`).join('\n');body.querySelector('textarea')?.remove();body.append(t);});
     }
     function applyBatch(batch){
@@ -202,22 +202,20 @@
         const now=serverNow(document);if(now==null)throw Error('Nie rozpoznano czasu serwera.');
         const map=new Map(batch.rows.map(r=>[r.id,r]));const selected=new Map(current.rows.map(r=>[r.id,r]));
         const updates=[];
-        for(const r of batch.rows){const live=selected.get(r.id);if(!live)throw Error('Brak wioski na aktualnej stronie: '+r.name);const tr=document.getElementById('call_village_'+r.id);const box=tr.querySelector('.troop-request-selector');if(!box?.checked)throw Error('Najpierw zaznacz w grze: '+r.name);for(const u of model.units){const n=r.send[u];if(!n)continue;const t=live.times[u];if((opts.before!=null||opts.after!=null)&&t==null)throw Error('Brak czasu jednostki: '+r.name);if((opts.before!=null&&now+t>opts.before)||(opts.after!=null&&now+t<opts.after))throw Error('Okno dotarcia się zmieniło. Wygeneruj plan ponownie.');const input=tr.querySelector(`input.call-unit-box-${u}`);if(!input||input.disabled||input.readOnly)throw Error('Pole nadal nieaktywne: '+r.name+' / '+LABEL[u]+'. Użyj natywnych opcji gry.');if(n>Math.max(0,live.counts[u]-opts.reserve[u])||n>Number(input.max||live.counts[u]))throw Error('Za mało wojsk: '+r.name+' / '+LABEL[u]);updates.push({input,n});}}
-        // The explicit fill action replaces values only in the selected batch; never touch other rows.
+        for(const r of batch.rows){const live=selected.get(r.id);if(!live)throw Error('Brak wioski na aktualnej stronie: '+r.name);const tr=document.getElementById('call_village_'+r.id);const box=tr.querySelector('.troop-request-selector');if(!box?.checked)throw Error('Kliknij w grze All / Wybierz wszystkie. Brak zaznaczenia: '+r.name);for(const u of model.units){const n=r.send[u];if(!n)continue;const t=live.times[u];if((opts.before!=null||opts.after!=null)&&t==null)throw Error('Brak czasu jednostki: '+r.name);if((opts.before!=null&&now+t>opts.before)||(opts.after!=null&&now+t<opts.after))throw Error('Okno dotarcia się zmieniło. Wygeneruj plan ponownie.');const input=tr.querySelector(`input.call-unit-box-${u}`);if(!input||input.disabled||input.readOnly)throw Error('Pole nadal nieaktywne: '+r.name+' / '+LABEL[u]+'. Użyj natywnych opcji gry.');if(n>Math.max(0,live.counts[u]-opts.reserve[u])||n>Number(input.max||live.counts[u]))throw Error('Za mało wojsk: '+r.name+' / '+LABEL[u]);updates.push({input,n});}}
+        // Replace active values in the visible native form, including unused villages.
         for(const input of current.form.querySelectorAll('input.call-unit-box')){
             if(input.disabled||!Number(input.value))continue;
             const id=input.closest('tr.call-village')?.id.replace('call_village_','');
             const unit=input.closest('td[data-unit]')?.dataset.unit;
-            if(!map.has(id))throw Error('Formularz zawiera wojska spoza partii. Wyczyść je ręcznie.');
-            if(!(map.get(id).send[unit]>0)){
+            if(!(map.get(id)?.send[unit]>0)){
                 if(input.readOnly)throw Error('Nie można wyczyścić nieedytowalnego pola.');
                 updates.push({input,n:0});
             }
         }
-        const extra=Array.from(current.table.querySelectorAll('.troop-request-selector:checked')).find(b=>!map.has(String(b.dataset.villageId)));
-        if(extra)throw Error('Odznacz w grze wioski spoza wybranej partii.');
-        updates.forEach(({input,n})=>{input.value=String(n);input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));});
-        msg(`Wpisano ${updates.length} pól. Sprawdź formularz i samodzielnie użyj przycisku gry „Wysyłanie wsparcia”. Skrypt niczego nie wysłał.`);
+        // All villages may stay selected; only positive planned units are entered.
+        updates.forEach(({input,n})=>{if(Number(input.value)===n)return;input.value=String(n);input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));});
+        msg(`Wpisano plan dla ${batch.rows.length} wiosek. Pozostałe aktywne pola wyzerowano. Sprawdź formularz i samodzielnie użyj przycisku gry „Wysyłanie wsparcia”. Skrypt niczego nie wysłał.`);
     }
     button(actions,'Generuj plan',()=>{
         model=readTable(document);opts=settings();targetKey=model.target.join('|');header.textContent=`Cel: ${targetKey} • Wioski na stronie: ${model.rows.length}`;
