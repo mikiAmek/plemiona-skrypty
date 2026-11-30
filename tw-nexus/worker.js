@@ -6,7 +6,10 @@ const ROUTES = [
   // /api/public/plN/map/{village,player,ally}.txt
   [/^\/api\/public\/(pl\d{1,3})\/map\/(village|player|ally)\.txt$/, (w, f) => `/map/${f}.txt`],
   // /api/public/plN/page/settings
-  [/^\/api\/public\/(pl\d{1,3})\/page\/settings$/, () => '/page/settings']
+  [/^\/api\/public\/(pl\d{1,3})\/page\/settings$/, () => '/page/settings'],
+  // /api/public/plN/interface/{unit_info,config,building_info} – publiczne XML gry dla narzędzi
+  // (prędkości jednostek już przeliczone przez prędkość świata, konfiguracja świata, budynki)
+  [/^\/api\/public\/(pl\d{1,3})\/interface\/(unit_info|config|building_info)$/, (w, f) => `/interface.php?func=get_${f}`]
 ];
 const TTL = 3600; // 1 h – zgodnie z rytmem aktualizacji danych świata
 
