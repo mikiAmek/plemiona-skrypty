@@ -618,15 +618,9 @@
 		return box;
 	};
 	const split = check('Osobne partie według prędkości', true, 'Piki + łuki, miecze, CK i zwiad idą osobno, każda partia w swoim tempie. Wyłączone: jeden rozkaz w tempie najwolniejszej jednostki.');
-	const beta = String(gd.world) === 'zz1' && /(^|\.)beta\.tribalwars\.net$/i.test(location.hostname);
-	const autoAll = el('input', null, { type: 'checkbox' });
-	if (beta) {
-		const l = el('label');
-		l.append(autoAll, document.createTextNode(' Beta zz1: „Wybierz wszystkie” + wpis jednym kliknięciem (eksperyment, wymaga zgody administracji)'));
-		const wrap = el('div', null, { class: 'po-check' });
-		wrap.append(l);
-		checks.append(wrap);
-	}
+	// Opcja (domyślnie wyłączona): „Wpisz partię” sam zaznacza natywne „Wybierz wszystkie”.
+	// Klika tylko pole wyboru wiosek, nigdy przycisku wysyłania.
+	const autoAll = check('Wpisując partię, zaznacz też „Wybierz wszystkie”', false, 'Jedno kliknięcie mniej na partię. Wysyłasz nadal sam przyciskiem gry.');
 	settingsBox.append(checks);
 	settingsBox.append(el('div', 'Strona', { class: 'po-sec' }));
 	settingsBox.append(el('p', 'Plan obejmuje tylko wioski widoczne na tej stronie. Ustaw 1000 wiosek na stronę; przy większej liczbie wybierz w grze grupę.', { class: 'po-hint' }));
@@ -663,7 +657,7 @@
 		const saved = {
 			v: 6,
 			fields: Object.fromEntries(FIELD_KEYS.map(k => [k, fields[k].value])),
-			split: split.checked, autoAll: beta && autoAll.checked,
+			split: split.checked, autoAll: autoAll.checked,
 			units: Object.fromEntries(model.units.map(u => [u, { enabled: uf[u].en.checked, weight: uf[u].wt.value, reserve: uf[u].re.value }]))
 		};
 		try { localStorage.setItem(prefKey, JSON.stringify(saved)); return true; } catch (_) { return false; }
@@ -683,7 +677,7 @@
 		}
 		for (const k of FIELD_KEYS) { if (f[k] != null && f[k] !== '' && [...(fields[k].options || [{ value: f[k] }])].some(o => o.value === String(f[k]))) { fields[k].value = String(f[k]); } }
 		if (typeof s.split === 'boolean') { split.checked = s.split; }
-		autoAll.checked = beta && !!s.autoAll;
+		autoAll.checked = !!s.autoAll;
 		for (const u of model.units) {
 			const v = s.units?.[u];
 			if (!v) { continue; }
@@ -821,8 +815,8 @@
 		const unchecked = rows.filter(r => !selector(r.id)?.checked);
 		if (unchecked.length) {
 			const all = allBox();
-			if (beta && autoAll.checked && all && !all.disabled && !all.checked) {
-				all.click(); // eksperyment Beta: natywne pole „Wybierz wszystkie”, nigdy przycisk wysyłania
+			if (autoAll.checked && all && !all.disabled && !all.checked) {
+				all.click(); // opcja gracza: natywne pole „Wybierz wszystkie”, nigdy przycisk wysyłania
 				if (rows.some(r => !selector(r.id)?.checked)) { throw Error('Gra jeszcze nie zaznaczyła wiosek. Kliknij ponownie.'); }
 			} else {
 				throw Error('Najpierw zaznacz w grze „Wybierz wszystkie” (przycisk All w panelu albo pole w nagłówku tabeli).');
@@ -1018,7 +1012,10 @@
 		});
 		if (state.done.length) { button(btns, 'Cofnij ostatnie potwierdzenie', undoLast); }
 		box.append(btns);
-		box.append(el('p', 'Kolejność: 1) „Wybierz wszystkie” (All), 2) „Wpisz partię”, 3) przycisk gry „Wysyłanie wsparcia”. Pozostałe aktywne pola są zerowane, także jednostki ofensywne, rycerz i szlachta.', { class: 'po-note' }));
+		box.append(el('p', (autoAll.checked
+			? 'Kolejność: 1) „Wpisz partię” (zaznacza też „Wybierz wszystkie”), 2) przycisk gry „Wysyłanie wsparcia”.'
+			: 'Kolejność: 1) „Wybierz wszystkie” (All), 2) „Wpisz partię”, 3) przycisk gry „Wysyłanie wsparcia”.') +
+			' Pozostałe aktywne pola są zerowane, także jednostki ofensywne, rycerz i szlachta.', { class: 'po-note' }));
 		const det = el('details');
 		det.append(el('summary', `Rozkład partii (${vil(b.rows.length)})`));
 		const tbl = el('table', null, { class: 'vis' });
