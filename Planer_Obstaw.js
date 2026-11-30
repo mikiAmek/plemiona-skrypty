@@ -1,292 +1,1102 @@
-/* Planer obstaw v1.2.0 — niezależny prototyp do testów na Beta zz1.
- * Odczytuje wyłącznie aktualną tabelę masowego wsparcia. Nie wysyła rozkazów,
- * nie pobiera danych z sieci. Opcjonalne All + wpisanie wyłącznie na Beta zz1,
- * eksperymentalnie, po ręcznym uruchomieniu i wyraźnej zgodzie użytkownika.
- * Na profilu wioski jawne uruchomienie otwiera natywny ekran wsparcia dla tego celu.
- * Uzupełnianie istniejących, aktywnych pól wymaga oddzielnego kliknięcia.
- * Zatwierdzenie przez administrację jest wymagane przed użyciem na live.
+/*
+ * Planer obstaw v1.4.0
+ *
+ * Masowe wsparcie (Plac → Masowe wsparcie): planuje stałą obstawę z wielu wiosek tak, żeby
+ * straty i czas odbudowy rozłożyły się równo, i wpisuje kolejne partie do formularza gry.
+ * Na profilu wioski celu: uruchomienie przechodzi do masowego wsparcia z tym celem.
+ *
+ * Skrypt niczego nie wysyła i nie klika przycisku wysyłania. Każdą partię wysyłasz sam
+ * przyciskiem gry „Wysyłanie wsparcia”. Czyta tylko wyświetloną stronę – bez zapytań do serwera.
+ * Plan i postęp zapisuje w pamięci przeglądarki (localStorage), osobno dla świata, konta i celu.
  */
 (function () {
-    'use strict';
-    const VERSION = '1.2.0';
-    const STORAGE = 'planer-obstaw.settings.v1';
-    const PANEL = 'po-planner-v1';
-    const UNITS = ['spear', 'sword', 'archer', 'heavy', 'spy'];
-    const LABEL = {spear:'Piki', sword:'Miecze', archer:'Łuki', heavy:'CK', spy:'Zwiad'};
-    const WEIGHT = {spear:1, sword:1, archer:1, heavy:6, spy:0};
-    const DEF = UNITS.filter(u => u !== 'spy');
-    const zeros = () => Object.fromEntries(UNITS.map(u => [u,0]));
-    const sum = (obj, keys=UNITS) => keys.reduce((a,u)=>a+(obj[u]||0),0);
-    const deff = (obj, weights) => DEF.reduce((a,u)=>a+(obj[u]||0)*weights[u],0);
-    const number = x => Number.isSafeInteger(Number(x)) && Number(x)>=0 ? Number(x) : 0;
-    const fmt = n => n.toLocaleString('pl-PL');
-    const duration = text => {
-        const m = String(text||'').match(/(\d+):(\d{2}):(\d{2})/);
-        return m && +m[2]<60 && +m[3]<60 ? (+m[1]*3600 + +m[2]*60 + +m[3])*1000 : null;
-    };
-    const coord = text => String(text||'').match(/\b(\d{1,3})\s*\|\s*(\d{1,3})\b/)?.slice(1).map(Number);
-    const dateText = t => new Date(t).toLocaleString('pl-PL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'});
-    function serverNow(doc) {
-        const d=doc.querySelector('#serverDate')?.textContent.match(/(\d{1,2})[./-](\d{1,2})[./-](\d{4})/);
-        const t=doc.querySelector('#serverTime')?.textContent.match(/(\d{1,2}):(\d{2}):(\d{2})/);
-        return d&&t ? new Date(+d[3],+d[2]-1,+d[1],+t[1],+t[2],+t[3]).getTime() : null;
-    }
-    function readTable(doc) {
-        const form=doc.querySelector('#place_call_form');
-        const table=form?.querySelector('#village_troup_list');
-        if(!table) throw Error('Otwórz Plac → Masowe wsparcie w przeglądarce.');
-        const x=form.querySelector('#inputx')?.value, y=form.querySelector('#inputy')?.value;
-        if(x==null||y==null||!/^\d{1,3}$/.test(x)||!/^\d{1,3}$/.test(y)) throw Error('Nie rozpoznano celu. Wybierz cel w grze.');
-        const target=[+x,+y], rows=[];
-        const units=UNITS.filter(u=>table.querySelector(`td[data-unit="${u}"][data-count]`));
-        for(const tr of table.querySelectorAll('tr.call-village')) {
-            const id=tr.id.match(/^call_village_(\d+)$/)?.[1];
-            const name=tr.querySelector('td:first-child a')?.textContent.trim()||'';
-            const xy=coord(name);
-            if(!id||!xy||(xy[0]===target[0]&&xy[1]===target[1])) continue;
-            const counts=zeros(), times={};
-            for(const u of units) {
-                const cell=tr.querySelector(`td[data-unit="${u}"][data-count]`);
-                counts[u]=number(cell?.dataset.count);
-                times[u]=duration(cell?.title);
-            }
-            rows.push({id,name,xy,dist:Math.hypot(xy[0]-target[0],xy[1]-target[1]),counts,times});
-        }
-        return {form,table,target,rows,units};
-    }
-    // Capped equal shares across villages, preserving proportions of each village's units.
-    function quotas(caps, total) {
-        const q=caps.map(()=>0); let remaining=Math.min(total,caps.reduce((a,b)=>a+b,0));
-        const active=caps.map((c,i)=>({c,i})).sort((a,b)=>a.c-b.c);
-        for(let j=0;j<active.length;j++) {
-            const {c,i}=active[j]; const share=remaining/(active.length-j);
-            q[i]=Math.min(c,share); remaining-=q[i];
-        }
-        return q;
-    }
-    function makePlan(rows, o) {
-        const w=o.weights, wanted=o.deff, wantSpy=o.spy;
-        let eligible=rows.map(r=>{
-            const cap=zeros();
-            for(const u of UNITS) {
-                const t=r.times[u];
-                if(!o.enabled[u]|| (u==='spy'?wantSpy===0:wanted===0||w[u]===0)) continue;
-                if((o.before!=null||o.after!=null)&&t==null) continue;
-                if(o.before!=null&&o.now+t>o.before) continue;
-                if(o.after!=null&&o.now+t<o.after) continue;
-                cap[u]=Math.max(0,r.counts[u]-o.reserve[u]);
-            }
-            return {...r,cap,capacity:deff(cap,w),send:zeros()};
-        }).filter(r=>r.capacity>=o.min && (r.capacity>0||r.cap.spy>0));
-        const score=r=>wanted>0?r.capacity:r.cap.spy;
-        const speed=r=>Math.max(...UNITS.filter(u=>r.cap[u]>0).map(u=>r.times[u]??Infinity));
-        const cmp={near:(a,b)=>a.dist-b.dist,far:(a,b)=>b.dist-a.dist,
-            most:(a,b)=>score(b)-score(a),least:(a,b)=>score(a)-score(b),fast:(a,b)=>speed(a)-speed(b)};
-        eligible.sort((a,b)=>(cmp[o.strategy]||cmp.near)(a,b)||a.dist-b.dist||a.id.localeCompare(b.id));
-        const chosen=eligible.slice(0,o.limit);
-        const q=quotas(chosen.map(r=>r.capacity),wanted);
-        chosen.forEach((r,i)=>{
-            const fraction=r.capacity?q[i]/r.capacity:0;
-            for(const u of DEF) r.send[u]=Math.min(r.cap[u],Math.floor(r.cap[u]*fraction));
-        });
-        let remaining=wanted-chosen.reduce((a,r)=>a+deff(r.send,w),0);
-        // Repair rounding loss without exceeding target or available troops.
-        const residual=[];
-        chosen.forEach((r,i)=>DEF.forEach(u=>{
-            if(w[u]>0&&r.cap[u]>r.send[u]) residual.push({r,i,u,frac:(r.capacity?r.cap[u]*q[i]/r.capacity:0)-r.send[u]});
-        }));
-        residual.sort((a,b)=>b.frac-a.frac||w[a.u]-w[b.u]||a.i-b.i);
-        for(const {r,u} of residual) if(remaining>=w[u]) {
-            r.send[u]++;remaining-=w[u];
-        }
-        for(const {r,u} of residual) {
-            const n=Math.min(r.cap[u]-r.send[u],Math.floor(remaining/w[u]));
-            if(n>0){r.send[u]+=n;remaining-=n*w[u];}
-        }
-        // If rounding left an unfillable gap, do not oversend. Show the shortage.
-        const qs=quotas(chosen.map(r=>r.cap.spy),wantSpy);
-        chosen.forEach((r,i)=>r.send.spy=Math.floor(qs[i]));
-        let sp=wantSpy-chosen.reduce((a,r)=>a+r.send.spy,0);
-        const spyOrder=chosen.map((r,i)=>({r,f:qs[i]-r.send.spy})).sort((a,b)=>b.f-a.f);
-        for(const {r} of spyOrder) if(sp>0&&r.send.spy<r.cap.spy){r.send.spy++;sp--;}
-        const selected=chosen.filter(r=>sum(r.send)>0);
-        const totals=zeros();selected.forEach(r=>UNITS.forEach(u=>totals[u]+=r.send[u]));
-        const groups=o.split?[['spear','archer'],['sword'],['heavy'],['spy']]:[UNITS];
-        const batches=groups.map(keys=>({name:o.split?keys.map(u=>LABEL[u]).join(' + '):'Wszystkie jednostki',rows:selected.map(r=>{
-            const send=zeros();keys.forEach(u=>send[u]=r.send[u]);
-            return {...r,send};
-        }).filter(r=>sum(r.send)>0)})).filter(b=>b.rows.length>0);
-        return {selected,totals,batches,deff:deff(totals,w),eligible:eligible.length,chosen:chosen.length};
-    }
-    // Export the pure calculation for offline unit tests; browser entry remains independent.
-    if(typeof module==='object'&&module.exports){module.exports={makePlan,quotas,duration,coord,WEIGHT,UNITS};return;}
-    // Navigation only, as a separate player-initiated action. No form submission.
-    function supportPage(href, activeVillage) {
-        const url = new URL(href);
-        const params = url.searchParams;
-        if (url.pathname !== '/game.php' || params.get('screen') !== 'info_village') return null;
-        const target = params.get('id');
-        const own = String(activeVillage || params.get('village') || '');
-        if (!/^[1-9]\d*$/.test(target || '') || !/^[1-9]\d*$/.test(own)) return null;
-        const dest = new URL('/game.php', url.origin);
-        dest.search = new URLSearchParams({village: own, screen: 'place', mode: 'call', target});
-        return dest.href;
-    }
-    if (!document.querySelector('#place_call_form #village_troup_list')) {
-        const destination = supportPage(window.location.href, typeof game_data === 'object' ? game_data?.village?.id : null);
-        if (destination) { window.location.assign(destination); return; }
-    }
-    const old=document.getElementById(PANEL); if(old){if(typeof old.poShortcut==='function')old.poShortcut();return;}
-    let model;
-    try {model=readTable(document);}catch(e){alert(e.message);return;}
-    const el=(tag,content,attrs={})=>{const n=document.createElement(tag);if(content!=null)n.textContent=content;for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);return n;};
-    const panel=el('section',null,{id:PANEL,class:'vis'});
-    const style=el('style',`#${PANEL}{padding:10px;margin:8px 0;max-width:100%;box-sizing:border-box;background:#f4e4bc;color:#38280f} #${PANEL} *{box-sizing:border-box} #${PANEL} .po-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px} #${PANEL} label.po-field{display:flex;flex-direction:column;gap:3px;min-width:0;font-weight:bold} #${PANEL} input:not([type=checkbox]),#${PANEL} select{width:100%;min-width:0;min-height:29px;padding:3px} #${PANEL} .po-actions{display:flex;flex-wrap:wrap;gap:6px;margin:9px 0} #${PANEL} .po-actions button{min-height:32px;white-space:normal} #${PANEL} .po-scroll{max-width:100%;overflow:auto} #${PANEL} table{width:100%;border-collapse:collapse} #${PANEL} td,#${PANEL} th{padding:4px;white-space:nowrap;text-align:right} #${PANEL} td:first-child,#${PANEL} th:first-child{text-align:left} #${PANEL} .po-note{font-size:12px;line-height:1.4;margin:5px 0} #${PANEL} .po-warn{color:#9d1e16;font-weight:bold} #${PANEL} .po-ok{color:#245b20;font-weight:bold} #${PANEL} h3{margin:0 0 6px} @media(max-width:560px){#${PANEL} .po-grid{grid-template-columns:repeat(2,minmax(0,1fr))} #${PANEL} input,#${PANEL} select{font-size:16px}}`);
-    panel.append(style,el('h3',`Planer obstaw • v${VERSION}`),el('p','Prototyp Beta – bez wysyłania rozkazów i dodatkowych zapytań. Najpierw wybierz cel i grupę w natywnym ekranie gry.',{class:'po-note'}));
-    const header=el('p',`Cel: ${model.target.join('|')} • Wioski na stronie: ${model.rows.length}`,{class:'po-ok'});panel.append(header);
-    const grid=el('div',null,{class:'po-grid'});panel.append(grid);
-    const fields={};
-    function field(parent,key,label,type,value,options) {
-        const wrap=el('label',label,{class:'po-field'});let input;
-        if(type==='select') {input=el('select');options.forEach(([v,l])=>input.append(el('option',l,{value:v})));}
-        else {input=el('input',null,{type});if(type==='number'){input.min='0';input.step='1';input.max='1000000000';}}
-        input.value=value;wrap.append(input);parent.append(wrap);fields[key]=input;return input;
-    }
-    field(grid,'deff','Deff (przeliczony)','number',10000);
-    field(grid,'spy','Zwiadowcy','number',100);
-    field(grid,'limit','Maks. wiosek','number',500);
-    field(grid,'min','Min. deffa z wioski','number',0);
-    field(grid,'strategy','Wybór wiosek','select','near',[['near','Najbliższe'],['far','Najdalsze'],['most','Najwięcej deffa'],['least','Najmniej deffa'],['fast','Najszybsze (najwolniejsza dostępna jednostka)']]);
-    field(grid,'after','Dotarcie po (czas serwera)','datetime-local','');
-    field(grid,'before','Dotarcie przed (czas serwera)','datetime-local','');
-    const split=el('input',null,{type:'checkbox'}); const splitLabel=el('label');splitLabel.append(split,document.createTextNode(' Rozdziel według prędkości (oddzielne partie)'));panel.append(splitLabel);
-    const gd=typeof game_data==='object'&&game_data?game_data:{};
-    const beta=String(gd.world)==='zz1' && /(^|\.)beta\.tribalwars\.net$/i.test(location.hostname);
-    const accountScope=gd.world&&gd.player?.id ? String(gd.world)+':'+String(gd.player.id) : null;
-    const autoAll=el('input',null,{type:'checkbox'});
-    if(beta){const l=el('label');l.append(autoAll,document.createTextNode(' Beta: All + wpisz jednym kliknięciem (eksperyment, bez akceptacji administracji)'));panel.append(el('br'),l);}
-    const sizeBox=el('div',null,{class:'po-actions'});panel.append(sizeBox);
-    panel.append(el('p','Plan obejmuje wyłącznie aktualną stronę/grupę. Ustaw w grze 1000 wiosek na stronę. Przy większym koncie wybierz grupę lub kolejną stronę ręcznie; plan nie obejmuje automatycznie pozostałych stron.',{class:'po-note'}));
-    const details=el('details');details.append(el('summary','Ustawienia jednostek i rezerwy'));
-    const unitGrid=el('div',null,{class:'po-scroll'}),ut=el('table',null,{class:'vis'});unitGrid.append(ut);details.append(unitGrid);panel.append(details);
-    const uh=el('tr');['Jednostka','Użyj','Przelicznik','Rezerwa / wioskę'].forEach(s=>uh.append(el('th',s)));ut.append(uh);
-    const uf={};
-    for(const u of model.units){const row=el('tr');row.append(el('td',LABEL[u]));const en=el('input',null,{type:'checkbox'});en.checked=true;const wt=el('input',null,{type:'number',min:'0',max:'1000',step:'1'});wt.value=WEIGHT[u];wt.disabled=u==='spy';const re=el('input',null,{type:'number',min:'0',max:'1000000000',step:'1'});re.value=0;for(const i of [en,wt,re]){const td=el('td');td.append(i);row.append(td);}ut.append(row);uf[u]={en,wt,re};}
-    const actions=el('div',null,{class:'po-actions'});panel.append(actions);
-    const status=el('div','Wybierz parametry i wygeneruj plan.',{class:'po-note','aria-live':'polite'}), output=el('div');panel.append(status,output);
-    const button=(parent,label,fn)=>{const b=el('button',label,{type:'button',class:'btn'});b.addEventListener('click',()=>{try{fn();}catch(e){msg(e.message,true);}});parent.append(b);return b;};
-    const msg=(s,bad=false)=>{status.textContent=s;status.className=bad?'po-note po-warn':'po-note po-ok';};
-    let plan=null, opts=null, targetKey=model.target.join('|'), batchIndex=0, pending=null, completed=[];
-    const planKey=()=>accountScope?'planer-obstaw.plan.v2:'+accountScope+':'+targetKey:null;
-    const prefKey=accountScope?STORAGE+':'+accountScope:STORAGE;
-    const storageGet=k=>{try{return JSON.parse(localStorage.getItem(k)||'null');}catch(_){return null;}};
-    function savePrefs(){
-        const saved={fields:Object.fromEntries(['deff','spy','limit','min','strategy'].map(k=>[k,fields[k].value])),split:split.checked,autoAll:beta&&autoAll.checked,units:Object.fromEntries(model.units.map(u=>[u,{enabled:uf[u].en.checked,weight:uf[u].wt.value,reserve:uf[u].re.value}]))};
-        try{localStorage.setItem(prefKey,JSON.stringify(saved));return true;}catch(_){return false;}
-    }
-    function savePlan(){
-        const key=planKey();if(!key)throw Error('Nie rozpoznano konta/świata. Nie można bezpiecznie zapisać planu.');
-        try{localStorage.setItem(key,JSON.stringify({schema:2,target:targetKey,plan,opts,batchIndex,pending,completed,updated:Date.now()}));}catch(_){throw Error('Pamięć lokalna niedostępna lub pełna. Nie można bezpiecznie zachować planu.');}
-    }
-    function clearPlan(){const key=planKey();if(key)localStorage.removeItem(key);plan=null;opts=null;pending=null;completed=[];batchIndex=0;batchPicker=null;output.replaceChildren();}
-    button(sizeBox,'Ustaw pole liczby wiosek na 1000',()=>{const input=document.querySelector('#change_pagesize input[name="page_size"]');if(!input||input.disabled||input.readOnly)throw Error('Nie znaleziono edytowalnego pola liczby wiosek.');input.value='1000';input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));msg('Wpisano 1000. Kliknij natywny przycisk Change / Zmień, aby gra przeładowała tabelę.');});
-    // Only non-account-specific preferences are saved locally, on request.
-    try {
-        const saved=storageGet(prefKey)||storageGet(STORAGE);
-        if(saved){for(const k of ['deff','spy','limit','min','strategy'])if(saved.fields?.[k]!=null)fields[k].value=String(saved.fields[k]);split.checked=!!saved.split;autoAll.checked=beta&&!!saved.autoAll;for(const u of model.units){const v=saved.units?.[u];if(v){uf[u].en.checked=!!v.enabled;uf[u].wt.value=u==='spy'?0:v.weight;uf[u].re.value=v.reserve;}}}
-    } catch (_) { /* Storage may be unavailable; use defaults. */ }
-    panel.addEventListener('change',e=>{
-        if(e.target===batchPicker||!e.target.matches('input,select'))return;
-        const ok=savePrefs();
-        msg((ok?'Ustawienia zapisane. ':'Nie udało się zapisać ustawień. ')+(plan?'Bieżący plan pozostaje bez zmian; nowe ustawienia zadziałają przy generowaniu.':'Wygeneruj plan.'),!ok);
-    });
-    let batchPicker=null;
-    function integer(input,name,max=1000000000){const raw=input.value.trim(),v=Number(raw);if(!raw||!Number.isSafeInteger(v)||v<0||v>max)throw Error('Nieprawidłowa wartość: '+name);return v;}
-    function settings(){
-        const now=serverNow(document);if(now==null)throw Error('Nie udało się odczytać czasu serwera.');
-        const after=fields.after.value?new Date(fields.after.value).getTime():null,before=fields.before.value?new Date(fields.before.value).getTime():null;
-        if((before!=null&&(!Number.isFinite(before)||before<now))||(after!=null&&!Number.isFinite(after))||(before!=null&&after!=null&&after>before))throw Error('Nieprawidłowy zakres dotarcia.');
-        const o={now,after,before,deff:integer(fields.deff,'deff'),spy:integer(fields.spy,'zwiad'),limit:integer(fields.limit,'liczba wiosek',1000),min:integer(fields.min,'minimum'),strategy:fields.strategy.value,split:split.checked,weights:{...WEIGHT},reserve:zeros(),enabled:{}};
-        if(!o.limit||(!o.deff&&!o.spy))throw Error('Podaj dodatnią liczbę wiosek i deffa lub zwiadu.');
-        for(const u of model.units){o.enabled[u]=uf[u].en.checked;o.weights[u]=u==='spy'?0:integer(uf[u].wt,LABEL[u]+' przelicznik',1000);o.reserve[u]=integer(uf[u].re,LABEL[u]+' rezerwa');}
-        return o;
-    }
-    function renderBatch(){
-        const body=output.querySelector('.po-batch');body.replaceChildren();const batch=plan.batches[batchIndex];if(!batch)return;
-        if(completed.includes(batchIndex)){body.append(el('p','Ta partia została ręcznie potwierdzona jako wysłana.',{class:'po-ok'}));return;}
-        if(pending!==null){body.append(el('p',`Partia ${pending+1} oczekuje na potwierdzenie wysłania. Sprawdź rozkazy w grze, zanim przejdziesz dalej.`,{class:'po-warn'}));const a=el('div',null,{class:'po-actions'});body.append(a);button(a,'Potwierdzam wysłanie partii',confirmPending);button(a,'Nie wysłałem — odblokuj ponowne wpisanie',()=>{if(!confirm('Czy na pewno ta partia nie została wysłana?'))return;const old=pending;pending=null;try{savePlan();}catch(e){pending=old;throw e;}batchIndex=old;renderPlan();});return;}
-        const scroll=el('div',null,{class:'po-scroll'}), table=el('table',null,{class:'vis'}),head=el('tr');['Wioska','Odległość',...model.units.map(u=>LABEL[u]),'Dotarcie*'].forEach(s=>head.append(el('th',s)));table.append(head);
-        const batchTotals=zeros();
-        batch.rows.forEach(r=>{const tr=el('tr');tr.append(el('td',r.name),el('td',r.dist.toFixed(2)));model.units.forEach(u=>{tr.append(el('td',fmt(r.send[u])));batchTotals[u]+=r.send[u];});const times=model.units.filter(u=>r.send[u]>0).map(u=>r.times[u]);tr.append(el('td',times.some(t=>t==null)?'brak danych':dateText((serverNow(document)??opts.now)+Math.max(...times))));table.append(tr);});
-        const total=el('tr');total.append(el('th','Razem'),el('td',''));model.units.forEach(u=>total.append(el('th',fmt(batchTotals[u]))));total.append(el('td',''));table.append(total);scroll.append(table);body.append(scroll,el('p','* Przewidywane dotarcie przy wysłaniu teraz (szacunek). Weryfikuj w grze.',{class:'po-note'}));
-        body.append(el('p','Wpisz plan po zaznaczeniu All. Na Beta zz1 można eksperymentalnie włączyć All + wpisanie. Pozostałe aktywne pola są zerowane. Skrypt nie wysyła wojsk.',{class:'po-note'}));
-        const a=el('div',null,{class:'po-actions'});body.append(a);button(a,'Wpisz plan do formularza',()=>applyBatch(batch));
-        button(a,'Pokaż plan do skopiowania',()=>{const t=el('textarea',null,{readonly:'',rows:'8','aria-label':'Plan obstawy'});t.style.width='100%';t.value=`Cel: ${targetKey}\nPartia: ${batch.name}\n`+batch.rows.map(r=>`${r.xy.join('|')} | ${model.units.filter(u=>r.send[u]>0).map(u=>LABEL[u]+': '+r.send[u]).join(', ')}`).join('\n');body.querySelector('textarea')?.remove();body.append(t);});
-    }
-    function applyBatch(batch){
-        const current=readTable(document);if(current.target.join('|')!==targetKey)throw Error('Cel się zmienił. Wygeneruj nowy plan.');
-        const now=serverNow(document);if(now==null)throw Error('Nie rozpoznano czasu serwera.');
-        const map=new Map(batch.rows.map(r=>[r.id,r]));const selected=new Map(current.rows.map(r=>[r.id,r]));
-        if(pending!==null||completed.includes(batchIndex))throw Error('Najpierw rozstrzygnij status poprzedniej partii.');
-        // Preflight before touching the native form. No automatic server requests.
-        for(const r of batch.rows){const live=selected.get(r.id);if(!live)throw Error('Brak wioski na aktualnej stronie: '+r.name);for(const u of UNITS){const n=r.send[u]||0;if(!n)continue;const t=live.times[u];if(n>Math.max(0,live.counts[u]-opts.reserve[u]))throw Error('Za mało wojsk: '+r.name+' / '+LABEL[u]);if((opts.before!=null||opts.after!=null)&&t==null)throw Error('Brak czasu jednostki: '+r.name);if((opts.before!=null&&now+t>opts.before)||(opts.after!=null&&now+t<opts.after))throw Error('Okno dotarcia się zmieniło. Wygeneruj plan ponownie.');}}
-        if(beta&&autoAll.checked&&batch.rows.some(r=>!document.getElementById('call_village_'+r.id)?.querySelector('.troop-request-selector')?.checked)){
-            const all=current.table.querySelector('#place_call_select_all');
-            if(!all||all.disabled||all.checked)throw Error('Użyj ręcznie natywnego All.');
-            // Native checkbox only; never bypass disabled fields or click Send Support.
-            all.click();
-        }
-        const updates=[];
-        for(const r of batch.rows){const live=selected.get(r.id);if(!live)throw Error('Brak wioski na aktualnej stronie: '+r.name);const tr=document.getElementById('call_village_'+r.id);const box=tr.querySelector('.troop-request-selector');if(!box?.checked)throw Error('Kliknij w grze All / Wybierz wszystkie. Brak zaznaczenia: '+r.name);for(const u of model.units){const n=r.send[u];if(!n)continue;const t=live.times[u];if((opts.before!=null||opts.after!=null)&&t==null)throw Error('Brak czasu jednostki: '+r.name);if((opts.before!=null&&now+t>opts.before)||(opts.after!=null&&now+t<opts.after))throw Error('Okno dotarcia się zmieniło. Wygeneruj plan ponownie.');const input=tr.querySelector(`input.call-unit-box-${u}`);if(!input||input.disabled||input.readOnly)throw Error('Pole nadal nieaktywne: '+r.name+' / '+LABEL[u]+'. Użyj natywnych opcji gry.');if(n>Math.max(0,live.counts[u]-opts.reserve[u])||n>Number(input.max||live.counts[u]))throw Error('Za mało wojsk: '+r.name+' / '+LABEL[u]);updates.push({input,n});}}
-        // Replace active values in the visible native form, including unused villages.
-        for(const input of current.form.querySelectorAll('input.call-unit-box')){
-            if(input.disabled||!Number(input.value))continue;
-            const id=input.closest('tr.call-village')?.id.replace('call_village_','');
-            const unit=input.closest('td[data-unit]')?.dataset.unit;
-            if(!(map.get(id)?.send[unit]>0)){
-                if(input.readOnly)throw Error('Nie można wyczyścić nieedytowalnego pola.');
-                updates.push({input,n:0});
-            }
-        }
-        // All villages may stay selected; only positive planned units are entered.
-        pending=batchIndex;try{savePlan();}catch(e){pending=null;throw e;}
-        updates.forEach(({input,n})=>{if(Number(input.value)===n)return;input.value=String(n);input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));});
-        renderPlan();msg(`Wpisano plan dla ${batch.rows.length} wiosek. Sprawdź formularz i samodzielnie użyj przycisku gry „Wysyłanie wsparcia”. Po wysłaniu uruchom skrót i potwierdź partię. Skrypt niczego nie wysłał.`);
-    }
-    function renderPlan(){
-        output.replaceChildren();batchPicker=null;if(!plan?.batches?.length)return;
-        output.append(el('p',`Partie potwierdzone: ${completed.length}/${plan.batches.length}. Cel: ${targetKey}.`,{class:'po-ok'}));
-        if(completed.length===plan.batches.length){output.append(el('p','Plan zakończony według Twoich potwierdzeń.',{class:'po-ok'}));return;}
-        if(pending!==null)batchIndex=pending;
-        else if(completed.includes(batchIndex))batchIndex=plan.batches.findIndex((_,i)=>!completed.includes(i));
-        if(plan.batches.length>1){const label=el('label','Partia: ',{class:'po-field'});batchPicker=el('select');plan.batches.forEach((b,i)=>batchPicker.append(el('option',`${i+1}. ${b.name} (${b.rows.length} wiosek)${completed.includes(i)?' — potwierdzona':''}`,{value:String(i)})));batchPicker.value=String(batchIndex);batchPicker.disabled=pending!==null;batchPicker.addEventListener('change',()=>{batchIndex=Number(batchPicker.value);renderBatch();});label.append(batchPicker);output.append(label);}
-        output.append(el('div',null,{class:'po-batch'}));renderBatch();
-    }
-    function confirmPending(){
-        if(pending===null)return;
-        if(!confirm('Czy sprawdziłeś w grze, że ta partia rzeczywiście została wysłana?'))return;
-        const old=pending,previous=completed.slice();completed.push(old);pending=null;batchIndex=plan.batches.findIndex((_,i)=>!completed.includes(i));if(batchIndex<0)batchIndex=old;
-        try{savePlan();}catch(e){pending=old;completed=previous;batchIndex=old;throw e;}
-        renderPlan();msg(completed.length===plan.batches.length?'Wszystkie partie potwierdzone.':'Potwierdzono partię. Użyj skrótu lub przycisku Wpisz plan, aby przygotować następną.');
-    }
-    button(actions,'Opracuj plan',()=>{
-        if(plan&&completed.length<plan.batches.length&&!confirm('Zastąpić zapisany, niedokończony plan? Najpierw sprawdź, które partie zostały wysłane.'))return;
-        model=readTable(document);const nextOpts=settings();const nextPlan=makePlan(model.rows,nextOpts);
-        if(!nextPlan.batches.length){msg('Brak jednostek spełniających ustawienia. Poprzedni plan pozostaje bez zmian.',true);return;}
-        const prev={plan,opts,batchIndex,pending,completed};opts=nextOpts;plan=nextPlan;batchIndex=0;pending=null;completed=[];
-        try{savePlan();}catch(e){({plan,opts,batchIndex,pending,completed}=prev);throw e;}savePrefs();
-        header.textContent=`Cel: ${targetKey} • Wioski na stronie: ${model.rows.length}`;
-        const lack=Math.max(0,opts.deff-plan.deff),lackSpy=Math.max(0,opts.spy-plan.totals.spy);
-        renderPlan();msg(`Deff: ${fmt(plan.deff)} / ${fmt(opts.deff)} | Zwiad: ${fmt(plan.totals.spy)} / ${fmt(opts.spy)} | Wioski: ${plan.selected.length} | Dostępne po filtrach: ${plan.eligible}${lack||lackSpy?' | Brakuje: '+fmt(lack)+' deffa, '+fmt(lackSpy)+' zwiadu':''}`,Boolean(lack||lackSpy));
-    });
-    button(actions,'Zapisz ustawienia',()=>{if(!savePrefs())throw Error('Nie udało się zapisać ustawień.');msg('Zapisano ustawienia.');});
-    button(actions,'Usuń zapisany plan',()=>{if(!confirm('Usunąć zapisany plan? Nie zmienia to żadnych rozkazów w grze.'))return;clearPlan();msg('Usunięto zapisany plan.');});
-    panel.poShortcut=()=>{try{if(pending!==null){confirmPending();return;}if(plan&&completed.length<plan.batches.length){if(completed.includes(batchIndex))batchIndex=plan.batches.findIndex((_,i)=>!completed.includes(i));applyBatch(plan.batches[batchIndex]);return;}msg('Ustaw parametry i opracuj plan.');}catch(e){msg(e.message,true);}};
-    const restored=planKey()?storageGet(planKey()):null;
-    if(restored?.schema===2&&restored.target===targetKey&&Array.isArray(restored.plan?.batches)&&restored.plan.batches.length&&restored.opts&&Array.isArray(restored.completed)){
-        plan=restored.plan;opts=restored.opts;completed=restored.completed.filter((i,j,a)=>Number.isInteger(i)&&i>=0&&i<plan.batches.length&&a.indexOf(i)===j);pending=Number.isInteger(restored.pending)&&restored.pending>=0&&restored.pending<plan.batches.length&&!completed.includes(restored.pending)?restored.pending:null;batchIndex=Number.isInteger(restored.batchIndex)&&restored.batchIndex>=0&&restored.batchIndex<plan.batches.length?restored.batchIndex:0;
-        renderPlan();msg('Przywrócono zapisany plan. '+(pending!==null?'Sprawdź wysłanie poprzedniej partii.':'Możesz kontynuować.'));
-    }
-    button(actions,'Zamknij',()=>panel.remove());
-    model.form.before(panel);
+	'use strict';
+
+	const UNITS = ['spear', 'sword', 'archer', 'heavy', 'spy'];
+	const DEF = ['spear', 'sword', 'archer', 'heavy'];
+	const WEIGHT = { spear: 1, sword: 1, archer: 1, heavy: 4, spy: 0 };
+	// Względny czas rekrutacji (build_time z konfiguracji świata, poziom 1, prędkość 1).
+	// Koszary: piki, miecze, łuki. Stajnia: CK, zwiad. Budynki rekrutują równolegle.
+	const BUILD = { spear: 1020, sword: 1500, archer: 1800, heavy: 3600, spy: 900 };
+	const BUILDING = { spear: 'b', sword: 'b', archer: 'b', heavy: 's', spy: 's' };
+	// Partie wg prędkości. Zwiad (najszybszy) dołącza do partii, w której wioska już coś wysyła,
+	// więc nie tworzy osobnych rozkazów; osobno idzie tylko z wiosek bez deffa w planie.
+	const SPEED_GROUPS = [['spear', 'archer'], ['sword'], ['heavy']];
+
+	const zeros = () => ({ spear: 0, sword: 0, archer: 0, heavy: 0, spy: 0 });
+	const deffOf = (s, w) => DEF.reduce((a, u) => a + (s[u] || 0) * (w[u] || 0), 0);
+	// Czas odbudowy wioski = dłuższy z dwóch budynków (sekundy przy poziomie 1).
+	const rebuildOf = s => Math.max(
+		s.spear * BUILD.spear + s.sword * BUILD.sword + s.archer * BUILD.archer,
+		s.heavy * BUILD.heavy + s.spy * BUILD.spy);
+
+	// Ile wojsk wioska może oddać: włączona jednostka, okno dotarcia, rezerwa, maks. % stanu.
+	function capsOf(row, o) {
+		const cap = zeros();
+		for (const u of UNITS) {
+			if (!o.enabled[u]) { continue; }
+			const t = row.times[u];
+			if ((o.before != null || o.after != null) && t == null) { continue; }
+			if (o.before != null && o.now + t > o.before) { continue; }
+			if (o.after != null && o.now + t < o.after) { continue; }
+			const n = row.counts[u] || 0;
+			cap[u] = Math.max(0, Math.min(n - (o.reserve[u] || 0), Math.floor(n * o.maxPct / 100)));
+		}
+		return cap;
+	}
+
+	// Podział liczby całkowitej proporcjonalnie do wag (metoda największych reszt).
+	function apportion(total, weights) {
+		const sum = weights.reduce((a, b) => a + b, 0);
+		if (!sum || total <= 0) { return weights.map(() => 0); }
+		const raw = weights.map(w => total * w / sum);
+		const out = raw.map(Math.floor);
+		let left = total - out.reduce((a, b) => a + b, 0);
+		raw.map((r, i) => ({ i, f: r - out[i] })).sort((a, b) => b.f - a.f || a.i - b.i)
+			.forEach(({ i }) => { if (left > 0 && weights[i] > 0) { out[i]++; left--; } });
+		return out;
+	}
+
+	// Kopiec min (indeksy wiosek wg bieżącego obciążenia budynku).
+	function makeHeap(key) {
+		const a = [];
+		const up = i => { while (i > 0) { const p = (i - 1) >> 1; if (key(a[p]) <= key(a[i])) { break; } [a[p], a[i]] = [a[i], a[p]]; i = p; } };
+		const down = i => {
+			for (;;) {
+				const l = 2 * i + 1, r = l + 1; let m = i;
+				if (l < a.length && key(a[l]) < key(a[m])) { m = l; }
+				if (r < a.length && key(a[r]) < key(a[m])) { m = r; }
+				if (m === i) { return; }
+				[a[m], a[i]] = [a[i], a[m]]; i = m;
+			}
+		};
+		return {
+			push(x) { a.push(x); up(a.length - 1); },
+			pop() { const top = a[0]; const last = a.pop(); if (a.length) { a[0] = last; down(0); } return top; },
+			get size() { return a.length; }
+		};
+	}
+
+	// Rozdziela need sztuk jednostki u między wioski: zawsze do najmniej obciążonej
+	// (obciążenie budynku, w którym u się rekrutuje). Porcje małe, więc wynik jest równy.
+	function spread(villages, u, need, cost) {
+		if (need <= 0) { return 0; }
+		const b = cost === 'deff' ? 'd' : BUILDING[u];
+		const unitCost = cost === 'deff' ? (WEIGHT[u] || 1) : BUILD[u];
+		const holders = villages.filter(v => v.cap[u] > v.send[u]);
+		if (!holders.length) { return 0; }
+		const chunk = Math.max(1, Math.floor(need / (holders.length * 16)));
+		const heap = makeHeap(v => v.load[b]);
+		holders.forEach(v => heap.push(v));
+		let placed = 0;
+		while (placed < need && heap.size) {
+			const v = heap.pop();
+			const n = Math.min(chunk, need - placed, v.cap[u] - v.send[u]);
+			v.send[u] += n; v.load[b] += n * unitCost; placed += n;
+			if (v.cap[u] > v.send[u]) { heap.push(v); }
+		}
+		return placed;
+	}
+
+	// Wyrównanie po rozdziale: szuka ścieżki przeniesień od najbardziej obciążonej wioski do wioski
+	// wyraźnie lżejszej, także przez pośredników (np. miecze A→B, a piki B→C), i przesuwa jednostki,
+	// dopóki zmniejsza to największe obciążenie. Działa osobno dla koszar i stajni.
+	function rebalance(villages, cost) {
+		const buckets = cost === 'deff' ? [['d', DEF]] : [['b', ['spear', 'sword', 'archer']], ['s', ['heavy']]];
+		const unitCost = u => cost === 'deff' ? WEIGHT[u] : BUILD[u];
+		for (const [b, units] of buckets) {
+			const step = Math.max(...units.map(unitCost));
+			for (let iter = 0; iter < 20000; iter++) {
+				let max = null;
+				for (const v of villages) { if (!max || v.load[b] > max.load[b]) { max = v; } }
+				if (!max) { break; }
+				// BFS: wioska → jednostka, którą wysyła → wioska z zapasem tej jednostki
+				const prev = new Map([[max, null]]);
+				const usedUnit = new Set();
+				const queue = [max];
+				let found = null;
+				while (queue.length && !found) {
+					const v = queue.shift();
+					for (const u of units) {
+						if (usedUnit.has(u) || !(v.send[u] > 0)) { continue; }
+						usedUnit.add(u);
+						for (const x of villages) {
+							if (prev.has(x) || !(x.cap[u] > x.send[u])) { continue; }
+							prev.set(x, { from: v, u });
+							if (x.load[b] + 2 * step <= max.load[b]) { found = x; break; }
+							queue.push(x);
+						}
+						if (found) { break; }
+					}
+				}
+				if (!found) { break; }
+				// Ścieżka od celu wstecz; ilość w czasie (lub deffie) ograniczona przez każdy odcinek
+				const path = [];
+				for (let x = found; prev.get(x); x = prev.get(x).from) { path.unshift({ to: x, ...prev.get(x) }); }
+				let amount = (max.load[b] - found.load[b]) / 2;
+				for (const h of path) {
+					amount = Math.min(amount, h.from.send[h.u] * unitCost(h.u), (h.to.cap[h.u] - h.to.send[h.u]) * unitCost(h.u));
+				}
+				let moved = false;
+				for (const h of path) {
+					const n = Math.min(Math.max(1, Math.floor(amount / unitCost(h.u))), h.from.send[h.u], h.to.cap[h.u] - h.to.send[h.u]);
+					if (n < 1) { break; }
+					h.from.send[h.u] -= n; h.from.load[b] -= n * unitCost(h.u);
+					h.to.send[h.u] += n; h.to.load[b] += n * unitCost(h.u);
+					moved = true;
+				}
+				if (!moved) { break; }
+			}
+		}
+	}
+
+	const STRATEGY = {
+		equal: (a, b) => b.capacity - a.capacity,
+		most: (a, b) => b.capacity - a.capacity,
+		least: (a, b) => a.capacity - b.capacity,
+		near: (a, b) => a.dist - b.dist,
+		far: (a, b) => b.dist - a.dist,
+		fast: (a, b) => a.slowest - b.slowest
+	};
+
+	/*
+	 * o.mode 'packs': o.pack = jednostki w jednej paczce, o.packs = liczba paczek.
+	 * o.mode 'deff' : o.deff = deff przeliczeniowy (wagi o.weights), skład jak w wioskach.
+	 * Zwraca wyłącznie plan; niczego nie wysyła.
+	 */
+	function makePlan(rows, o) {
+		const w = o.weights;
+		const packMode = o.mode === 'packs';
+		const used = DEF.filter(u => packMode ? (o.pack[u] > 0 || (o.fillShort && w[u] > 0)) : w[u] > 0);
+		// already: jednostki z potwierdzonych partii poprzedniego planu (planowanie brakującej reszty)
+		const already = o.already || zeros();
+		const wantUnits = zeros();
+		DEF.forEach(u => { wantUnits[u] = packMode ? Math.max(0, o.packs * (o.pack[u] || 0) - already[u]) : 0; });
+		const wantDeff = packMode ? deffOf(wantUnits, w) : Math.max(0, o.deff - deffOf(already, w));
+		const wantSpy = Math.max(0, (o.spy || 0) - already.spy);
+
+		const all = rows.map(r => {
+			const cap = capsOf(r, o);
+			DEF.forEach(u => { if (!used.includes(u)) { cap[u] = 0; } });
+			if (!wantSpy) { cap.spy = 0; }
+			const capacity = deffOf(cap, w);
+			const ts = DEF.filter(u => cap[u] > 0).map(u => r.times[u] ?? Infinity);
+			return { ...r, cap, capacity, slowest: ts.length ? Math.max(...ts) : Infinity, send: zeros(), load: { b: 0, s: 0, d: 0 } };
+		});
+
+		// Wybór wiosek do deffa
+		const floor = Math.max(o.minAvail || 0, o.minSend || 0);
+		const eligible = wantDeff > 0 ? all.filter(v => v.capacity > 0 && v.capacity >= floor) : [];
+		eligible.sort((a, b) => (STRATEGY[o.strategy] || STRATEGY.equal)(a, b) || a.dist - b.dist || String(a.id).localeCompare(String(b.id)));
+		let k = Math.min(o.limit, eligible.length);
+		if (o.minSend > 0) { k = Math.min(k, Math.max(1, Math.floor(wantDeff / o.minSend))); }
+		const chosen = eligible.slice(0, k);
+		const sumCap = u => chosen.reduce((a, v) => a + v.cap[u], 0);
+
+		// Ile sztuk każdej jednostki (T_u)
+		const target = zeros();
+		const shortage = zeros();
+		if (packMode) {
+			for (const u of DEF) {
+				const want = wantUnits[u];
+				target[u] = Math.min(want, sumCap(u));
+				shortage[u] = want - target[u];
+			}
+			let missing = DEF.reduce((a, u) => a + shortage[u] * w[u], 0);
+			if (o.fillShort && missing > 0) {
+				// Brak jednej jednostki uzupełniany innymi (wg przelicznika), proporcjonalnie do zapasu.
+				const spare = DEF.map(u => w[u] > 0 ? (sumCap(u) - target[u]) * w[u] : 0);
+				const extra = apportion(Math.min(missing, spare.reduce((a, b) => a + b, 0)), spare);
+				DEF.forEach((u, i) => { const n = Math.floor(extra[i] / w[u] || 0); target[u] += n; missing -= n * w[u]; });
+				for (const u of DEF.filter(x => w[x] > 0).sort((a, b) => w[a] - w[b])) {
+					const n = Math.min(sumCap(u) - target[u], Math.floor(missing / w[u]));
+					if (n > 0) { target[u] += n; missing -= n * w[u]; }
+				}
+			}
+		} else {
+			const capDeff = DEF.map(u => sumCap(u) * w[u]);
+			const totalCap = capDeff.reduce((a, b) => a + b, 0);
+			const goal = Math.min(wantDeff, totalCap);
+			const share = apportion(goal, capDeff);
+			let rest = goal;
+			DEF.forEach((u, i) => { target[u] = w[u] ? Math.min(sumCap(u), Math.floor(share[i] / w[u])) : 0; rest -= target[u] * w[u]; });
+			// Reszta z dzielenia przez przelicznik (np. CK ×4) – jednostkami o mniejszym przeliczniku
+			for (const u of [...DEF].filter(x => w[x] > 0).sort((a, b) => w[a] - w[b])) {
+				const n = Math.min(sumCap(u) - target[u], Math.floor(rest / w[u]));
+				if (n > 0) { target[u] += n; rest -= n * w[u]; }
+			}
+			// Ostatnia reszta mniejsza od przelicznika (np. 1–3 przy CK ×4): zamiana kilku jednostek ×1
+			// na jedną cięższą. Tylko gdy ta jednostka już jest w planie albo partie nie są rozdzielane,
+			// żeby nie tworzyć osobnej partii dla 1 CK.
+			for (const u of DEF.filter(x => w[x] > rest && rest > 0)) {
+				if (sumCap(u) <= target[u] || (o.split && !target[u])) { continue; }
+				const donor = DEF.find(d => w[d] === 1 && target[d] >= w[u] - rest);
+				if (!donor) { continue; }
+				target[donor] -= w[u] - rest; target[u] += 1; rest = 0;
+			}
+		}
+
+		// Rozdział: najpierw jednostki najrzadsze (najbardziej ograniczone), potem reszta.
+		const cost = o.balance === 'deff' ? 'deff' : 'time';
+		const holders = u => chosen.filter(v => v.cap[u] > 0).length;
+		const order = DEF.filter(u => target[u] > 0)
+			.sort((a, b) => holders(a) - holders(b) || target[b] / sumCap(b) - target[a] / sumCap(a));
+		for (const u of order) { spread(chosen, u, target[u], cost); }
+		rebalance(chosen, cost);
+
+		// Zwiad: najpierw z wybranych wiosek, brak – z pozostałych (najwięcej zwiadu).
+		if (wantSpy > 0) {
+			let got = spread(chosen, 'spy', wantSpy, cost);
+			if (got < wantSpy) {
+				const others = all.filter(v => !chosen.includes(v) && v.cap.spy > 0).sort((a, b) => b.cap.spy - a.cap.spy);
+				got += spread(others, 'spy', wantSpy - got, cost);
+			}
+			shortage.spy = wantSpy - got;
+		}
+
+		const selected = all.filter(v => UNITS.some(u => v.send[u] > 0));
+		const totals = zeros();
+		selected.forEach(v => UNITS.forEach(u => { totals[u] += v.send[u]; }));
+		const groups = o.split ? SPEED_GROUPS : [DEF];
+		const batches = groups.map(keys => ({ units: keys.slice(), rows: [] }));
+		for (const v of selected) {
+			let host = -1;
+			groups.forEach((keys, gi) => {
+				const send = zeros();
+				keys.forEach(u => { send[u] = v.send[u]; });
+				if (keys.some(u => send[u] > 0)) {
+					if (host < 0) { host = gi; send.spy = v.send.spy; }
+					batches[gi].rows.push({ id: v.id, send });
+				}
+			});
+			if (host < 0 && v.send.spy > 0) {
+				const last = batches[batches.length - 1];
+				last.rows.push({ id: v.id, send: { ...zeros(), spy: v.send.spy } });
+			}
+		}
+		batches.forEach(b => { if (b.rows.some(r => r.send.spy > 0) && !b.units.includes('spy')) { b.units.push('spy'); } });
+		for (let i = batches.length - 1; i >= 0; i--) { if (!batches[i].rows.length) { batches.splice(i, 1); } }
+		const deff = deffOf(totals, w);
+		return {
+			rows: selected.map(v => ({ id: v.id, name: v.name, xy: v.xy, dist: v.dist, send: v.send })),
+			batches, totals, deff, wantDeff, wantSpy, shortage,
+			missingDeff: Math.max(0, wantDeff - deff),
+			eligible: eligible.length, chosen: chosen.length
+		};
+	}
+
+	// Największa możliwa liczba paczek przy obecnych ustawieniach (bez limitu min. z wioski).
+	function maxPacks(rows, o) {
+		const sums = zeros();
+		const picked = rows.map(r => capsOf(r, o)).map(cap => ({ cap, d: deffOf(cap, o.weights) }))
+			.filter(x => x.d > 0 && x.d >= (o.minAvail || 0)).sort((a, b) => b.d - a.d).slice(0, o.limit);
+		picked.forEach(x => DEF.forEach(u => { sums[u] += x.cap[u]; }));
+		const units = DEF.filter(u => o.pack[u] > 0);
+		return units.length ? Math.min(...units.map(u => Math.floor(sums[u] / o.pack[u]))) : 0;
+	}
+
+	// Eksport czystej logiki do testów offline (Node); w grze ta gałąź się nie wykonuje.
+	if (typeof module === 'object' && module.exports && typeof document === 'undefined') {
+		module.exports = { makePlan, maxPacks, capsOf, apportion, rebuildOf, deffOf, UNITS, DEF, WEIGHT, BUILD, SPEED_GROUPS, zeros };
+		return;
+	}
+
+	// ======================= Część przeglądarkowa (DOM) =======================
+	const NS = 'po-planner-v1';
+	const VERSION = '1.4.0';
+	const PREF_KEY = 'planer-obstaw.settings.v1';
+	const PLAN_PREFIX = 'planer-obstaw.plan.v3:';
+	const PLAN_TTL_DAYS = 14;
+	const LABEL = { spear: 'Piki', sword: 'Miecze', archer: 'Łuki', heavy: 'CK', spy: 'Zwiad' };
+	const fmt = n => Number(n || 0).toLocaleString('pl-PL');
+	const gd = typeof game_data === 'object' && game_data ? game_data : {};
+
+	const toast = (text, bad) => {
+		if (typeof UI === 'object' && UI) {
+			if (bad && UI.ErrorMessage) { UI.ErrorMessage(text, 5000); return; }
+			if (!bad && UI.SuccessMessage) { UI.SuccessMessage(text, 3000); return; }
+		}
+		window.alert(text);
+	};
+
+	// Ochrona przed podwójnym uruchomieniem (np. dwuklik w pasku skrótów)
+	const started = Date.now();
+	if (window[NS + '_last'] && started - window[NS + '_last'] < 500) { return; }
+	window[NS + '_last'] = started;
+
+	// ---------- Odczyt strony ----------
+	const durationMs = text => {
+		const m = String(text || '').match(/(\d+):(\d{2}):(\d{2})/);
+		return m && +m[2] < 60 && +m[3] < 60 ? (+m[1] * 3600 + +m[2] * 60 + +m[3]) * 1000 : null;
+	};
+	// Współrzędne wioski: ostatnie „x|y” w nazwie (nazwa może zawierać inne liczby z „|”).
+	const coordOf = text => {
+		const all = [...String(text || '').matchAll(/(\d{1,3})\s*\|\s*(\d{1,3})/g)];
+		return all.length ? [+all[all.length - 1][1], +all[all.length - 1][2]] : null;
+	};
+	function serverNow() {
+		const d = document.querySelector('#serverDate')?.textContent.match(/(\d{1,2})[./-](\d{1,2})[./-](\d{4})/);
+		const t = document.querySelector('#serverTime')?.textContent.match(/(\d{1,2}):(\d{2}):(\d{2})/);
+		return d && t ? new Date(+d[3], +d[2] - 1, +d[1], +t[1], +t[2], +t[3]).getTime() : null;
+	}
+	function readTable() {
+		const form = document.querySelector('#place_call_form');
+		const table = form?.querySelector('#village_troup_list');
+		if (!table) { throw Error('Otwórz Plac → Masowe wsparcie (albo uruchom skrypt na profilu wioski celu).'); }
+		const x = form.querySelector('#inputx')?.value, y = form.querySelector('#inputy')?.value;
+		if (!/^\d{1,3}$/.test(x || '') || !/^\d{1,3}$/.test(y || '')) { throw Error('Nie rozpoznano celu. Wybierz cel w grze.'); }
+		const target = [+x, +y];
+		const units = UNITS.filter(u => table.querySelector(`td[data-unit="${u}"][data-count]`));
+		const rows = [];
+		for (const tr of table.querySelectorAll('tr.call-village')) {
+			const id = tr.id.match(/^call_village_(\d+)$/)?.[1];
+			const cell = tr.querySelector('td');
+			const name = (cell?.querySelector('a') || cell)?.textContent.trim().replace(/\s+/g, ' ') || '';
+			const xy = coordOf(name);
+			if (!id || !xy || (xy[0] === target[0] && xy[1] === target[1])) { continue; }
+			const counts = zeros(), times = {};
+			for (const u of units) {
+				const td = tr.querySelector(`td[data-unit="${u}"][data-count]`);
+				counts[u] = Math.max(0, parseInt(td?.dataset.count, 10) || 0);
+				times[u] = durationMs(td?.title);
+			}
+			rows.push({ id, name, xy, dist: Math.hypot(xy[0] - target[0], xy[1] - target[1]), counts, times, tr });
+		}
+		return { form, table, target, rows, units };
+	}
+
+	// Profil wioski → natywne masowe wsparcie z tym celem (jedno przejście strony, nic nie wysyła).
+	function supportUrl() {
+		const url = new URL(location.href);
+		const p = url.searchParams;
+		if (url.pathname !== '/game.php' || p.get('screen') !== 'info_village') { return null; }
+		const target = p.get('id');
+		const own = String(gd.village?.id || p.get('village') || '');
+		if (!/^[1-9]\d*$/.test(target || '') || !/^[1-9]\d*$/.test(own)) { return null; }
+		const q = new URLSearchParams({ village: own, screen: 'place', mode: 'call', target });
+		if (p.get('t')) { q.set('t', p.get('t')); } // zastępstwo konta
+		return `${url.origin}/game.php?${q}`;
+	}
+	if (!document.querySelector('#place_call_form #village_troup_list')) {
+		const dest = supportUrl();
+		if (dest) { location.assign(dest); return; }
+	}
+
+	// Drugie kliknięcie skrótu przy otwartym panelu = główna akcja panelu
+	const open = document.getElementById(NS);
+	if (open) { if (typeof open.poShortcut === 'function') { open.poShortcut(); } return; }
+
+	let model;
+	try { model = readTable(); } catch (e) { toast(e.message, true); return; }
+
+	// ---------- Zapis lokalny ----------
+	const scope = gd.world && gd.player?.id
+		? `${gd.world}:${gd.player.id}` + (String(gd.player.sitter || '0') === '0' ? '' : `:sitter:${gd.player.sitter}`)
+		: null;
+	const prefKey = scope ? `${PREF_KEY}:${scope}` : PREF_KEY;
+	const planKey = () => scope ? `${PLAN_PREFIX}${scope}:${model.target.join('|')}` : null;
+	const readJson = k => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (_) { return null; } };
+	// Stare plany tego skryptu (> 14 dni) są usuwane, żeby nie zapychać pamięci przeglądarki.
+	function cleanupOldPlans() {
+		try {
+			const limit = Date.now() - PLAN_TTL_DAYS * 864e5;
+			for (let i = localStorage.length - 1; i >= 0; i--) {
+				const k = localStorage.key(i);
+				if (!k || !k.startsWith(PLAN_PREFIX)) { continue; }
+				const v = readJson(k);
+				if (!v || !(v.updated > limit)) { localStorage.removeItem(k); }
+			}
+		} catch (_) { /* brak dostępu do pamięci – pomijamy */ }
+	}
+	cleanupOldPlans();
+
+	// ---------- Stan ----------
+	// state: { schema:3, target, created, updated, opts, plan:{batches:[{units,rows:[[id,sp,sw,ar,hv,spy]]}], totals, deff, wantDeff, wantSpy, shortage},
+	//          done:[indeksy], pending:{batch, at, snap:{id:[stany jednostek partii przy wpisie]}} | null }
+	let state = null;
+	let storedRaw = null;
+	let filledHere = false;   // partia wpisana na tej stronie (formularz jeszcze nie wysłany)
+	let guardOff = false;
+	let batchView = 0;
+
+	function checkRevision() {
+		const k = planKey();
+		if (!k) { throw Error('Nie rozpoznano świata/konta – plan nie może być bezpiecznie zapisany.'); }
+		if (localStorage.getItem(k) !== storedRaw) { throw Error('Plan zmieniono w innej karcie. Zamknij planer i uruchom go ponownie.'); }
+	}
+	function saveState(next) {
+		checkRevision();
+		const raw = next ? JSON.stringify({ ...next, updated: Date.now() }) : null;
+		try {
+			if (raw) { localStorage.setItem(planKey(), raw); } else { localStorage.removeItem(planKey()); }
+		} catch (_) {
+			throw Error('Pamięć przeglądarki jest pełna lub niedostępna – nie zapisano planu. Usuń stare plany albo zwolnij miejsce.');
+		}
+		storedRaw = raw;
+		state = next ? JSON.parse(raw) : null;
+	}
+	const packRow = r => [r.id, ...UNITS.map(u => r.send[u])];
+	const unpackRow = a => ({ id: String(a[0]), send: Object.fromEntries(UNITS.map((u, i) => [u, a[i + 1] || 0])) });
+	const batchRows = b => b.rows.map(unpackRow);
+	const batchSum = b => { const t = zeros(); batchRows(b).forEach(r => UNITS.forEach(u => { t[u] += r.send[u]; })); return t; };
+	const batchName = b => { const s = batchSum(b); return UNITS.filter(u => s[u] > 0).map(u => LABEL[u]).join(' + '); };
+	const sentTotals = () => {
+		const t = zeros();
+		if (state) { state.done.forEach(i => { const s = batchSum(state.plan.batches[i]); UNITS.forEach(u => { t[u] += s[u]; }); }); }
+		return t;
+	};
+	const nextOpen = () => state ? state.plan.batches.findIndex((_, i) => !state.done.includes(i)) : -1;
+
+	// ---------- Panel ----------
+	const el = (tag, text, attrs) => {
+		const n = document.createElement(tag);
+		if (text != null) { n.textContent = text; }
+		for (const [k, v] of Object.entries(attrs || {})) { n.setAttribute(k, v); }
+		return n;
+	};
+	const panel = el('section', null, { id: NS, class: 'vis' });
+	panel.append(el('style', `
+		#${NS}{padding:10px;margin:8px 0;max-width:100%;box-sizing:border-box;background:#f4e4bc;color:#38280f}
+		#${NS} *{box-sizing:border-box} #${NS} [hidden]{display:none!important}
+		#${NS} .po-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:6px 0}
+		#${NS} label.po-field{display:flex;flex-direction:column;gap:3px;min-width:0;font-weight:bold}
+		#${NS} input:not([type=checkbox]),#${NS} select{width:100%;min-width:0;min-height:30px;padding:3px}
+		#${NS} .po-row{display:flex;gap:4px} #${NS} .po-row input{flex:1}
+		#${NS} .po-actions{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+		#${NS} .po-actions .btn{min-height:34px;white-space:normal;margin:0}
+		#${NS} .po-main{font-weight:bold;min-height:40px!important}
+		#${NS} label.btn{display:inline-flex;align-items:center;justify-content:center;cursor:pointer;min-height:34px;padding:2px 8px}
+		#${NS} .po-scroll{max-width:100%;overflow:auto}
+		#${NS} table{width:100%;border-collapse:collapse} #${NS} td,#${NS} th{padding:3px 4px;white-space:nowrap;text-align:right}
+		#${NS} td:first-child,#${NS} th:first-child{text-align:left}
+		#${NS} .po-note{font-size:12px;line-height:1.4;margin:4px 0}
+		#${NS} .po-warn{color:#9d1e16;font-weight:bold} #${NS} .po-ok{color:#245b20;font-weight:bold}
+		#${NS} .po-box{border:1px solid #c1a264;background:#fff5da;padding:8px;margin:8px 0}
+		#${NS} h3{margin:0 0 4px} #${NS} details>summary{cursor:pointer;font-weight:bold;margin:6px 0}
+		@media(max-width:560px){#${NS} .po-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+			#${NS} input,#${NS} select{font-size:16px} #${NS} .po-actions .btn{flex:1 1 45%}}
+	`));
+	panel.append(el('h3', `Planer obstaw • v${VERSION}`));
+	const header = el('p', '', { class: 'po-ok' });
+	const avail = el('p', '', { class: 'po-note' });
+	panel.append(header, avail);
+	function showHeader() {
+		header.textContent = `Cel: ${model.target.join('|')} • Wiosek na stronie: ${model.rows.length}`;
+		const t = zeros();
+		model.rows.forEach(r => model.units.forEach(u => { t[u] += r.counts[u]; }));
+		avail.textContent = 'W wioskach na stronie: ' + model.units.map(u => `${LABEL[u]} ${fmt(t[u])}`).join(' • ');
+	}
+	showHeader();
+
+	const settingsBox = el('details');
+	settingsBox.append(el('summary', 'Ustawienia'));
+	panel.append(settingsBox);
+	const grid = el('div', null, { class: 'po-grid' });
+	settingsBox.append(grid);
+	const fields = {};
+	function field(key, label, type, value, options, parent) {
+		const wrap = el('label', label, { class: 'po-field' });
+		let input;
+		if (type === 'select') {
+			input = el('select');
+			options.forEach(([v, l]) => input.append(el('option', l, { value: v })));
+		} else {
+			input = el('input', null, { type });
+			if (type === 'number') { input.min = '0'; input.step = '1'; }
+		}
+		input.value = value;
+		input.setAttribute('aria-label', label);
+		wrap.append(input);
+		(parent || grid).append(wrap);
+		fields[key] = input;
+		return wrap;
+	}
+	field('mode', 'Jak liczyć obstawę', 'select', 'packs', [['packs', 'Paczki (stały skład)'], ['deff', 'Deff (dowolny skład)']]);
+	const packsWrap = field('packs', 'Liczba paczek', 'number', 30);
+	const maxBtn = el('button', 'Maks.', { type: 'button', class: 'btn', title: 'Wpisz największą liczbę paczek, jaką dają wojska na stronie' });
+	const packsRow = el('div', null, { class: 'po-row' });
+	packsRow.append(fields.packs, maxBtn);
+	packsWrap.append(packsRow);
+	const deffWrap = field('deff', 'Deff przeliczeniowy', 'number', 6000);
+	field('spy', 'Zwiadowcy', 'number', 100);
+	field('limit', 'Maks. wiosek', 'number', 500);
+	field('minSend', 'Min. deffa z jednej wioski', 'number', 100);
+	field('maxPct', 'Maks. % wojsk z wioski', 'number', 100);
+	field('minAvail', 'Pomiń wioski z deffem poniżej', 'number', 0);
+	field('strategy', 'Wybór wiosek', 'select', 'equal', [['equal', 'Najwięcej wojsk (zalecane)'], ['near', 'Najbliższe'], ['far', 'Najdalsze'], ['least', 'Najmniej wojsk'], ['fast', 'Najszybsze']]);
+	field('balance', 'Rozkładaj straty', 'select', 'time', [['time', 'Wg czasu odbudowy (zalecane)'], ['deff', 'Po równo deffu z wioski']]);
+	field('after', 'Dotarcie po (czas serwera)', 'datetime-local', '');
+	field('before', 'Dotarcie przed (czas serwera)', 'datetime-local', '');
+	const modeInfo = el('p', '', { class: 'po-note' });
+	settingsBox.append(modeInfo);
+
+	const ut = el('table', null, { class: 'vis' });
+	const utWrap = el('div', null, { class: 'po-scroll' });
+	utWrap.append(ut);
+	settingsBox.append(utWrap);
+	const uh = el('tr');
+	['Jednostka', 'Użyj', 'W paczce', 'Przelicznik', 'Rezerwa'].forEach(s => uh.append(el('th', s)));
+	ut.append(uh);
+	const uf = {};
+	const DEFAULT_PACK = { spear: 100, sword: 100, archer: 0, heavy: 0, spy: 0 };
+	for (const u of model.units) {
+		const tr = el('tr');
+		tr.append(el('td', LABEL[u]));
+		const en = el('input', null, { type: 'checkbox' }); en.checked = true;
+		const pk = el('input', null, { type: 'number', min: '0', step: '1' }); pk.value = DEFAULT_PACK[u];
+		const wt = el('input', null, { type: 'number', min: '0', max: '100', step: '1' }); wt.value = WEIGHT[u];
+		const re = el('input', null, { type: 'number', min: '0', step: '1' }); re.value = 0;
+		if (u === 'spy') { pk.disabled = true; pk.value = ''; wt.disabled = true; }
+		for (const i of [en, pk, wt, re]) { const td = el('td'); td.append(i); tr.append(td); }
+		ut.append(tr);
+		uf[u] = { en, pk, wt, re };
+	}
+	const checks = el('div', null, { class: 'po-note' });
+	const check = (label, on) => {
+		const box = el('input', null, { type: 'checkbox' }); box.checked = on;
+		const l = el('label'); l.append(box, document.createTextNode(' ' + label));
+		checks.append(l, el('br'));
+		return box;
+	};
+	const split = check('Rozdziel według prędkości (piki+łuki / miecze / CK; zwiad dołącza do rozkazu)', true);
+	const fillShort = check('Brak jednostki z paczki uzupełnij innym deffem', false);
+	const beta = String(gd.world) === 'zz1' && /(^|\.)beta\.tribalwars\.net$/i.test(location.hostname);
+	const autoAll = el('input', null, { type: 'checkbox' });
+	if (beta) {
+		const l = el('label');
+		l.append(autoAll, document.createTextNode(' Beta zz1: „Wybierz wszystkie” + wpis jednym kliknięciem (eksperyment, wymaga zgody administracji)'));
+		checks.append(l, el('br'));
+	}
+	settingsBox.append(checks);
+	const sizeRow = el('div', null, { class: 'po-actions' });
+	settingsBox.append(sizeRow);
+	settingsBox.append(el('p', 'Plan obejmuje tylko wioski widoczne na tej stronie. Ustaw w grze 1000 wiosek na stronę; przy większej liczbie wybierz grupę ręcznie.', { class: 'po-note' }));
+
+	const actions = el('div', null, { class: 'po-actions' });
+	const askBox = el('div', null, { class: 'po-box', hidden: '' });
+	const status = el('p', 'Ustaw parametry i opracuj plan.', { class: 'po-note', 'aria-live': 'polite' });
+	const output = el('div');
+	panel.append(actions, askBox, status, output);
+
+	const msg = (text, bad) => { status.textContent = text; status.className = bad ? 'po-note po-warn' : 'po-note po-ok'; };
+	const button = (parent, label, fn, cls) => {
+		const b = el('button', label, { type: 'button', class: 'btn' + (cls ? ' ' + cls : '') });
+		b.addEventListener('click', () => { try { fn(); } catch (e) { msg(e.message || String(e), true); } });
+		parent.append(b);
+		return b;
+	};
+	// Pytanie w panelu zamiast okna confirm() (w aplikacji na Androida okna JS bywają blokowane)
+	function ask(text, choices) {
+		askBox.replaceChildren(el('p', text, { class: 'po-warn' }));
+		const row = el('div', null, { class: 'po-actions' });
+		for (const [label, fn] of choices) {
+			button(row, label, () => { askBox.hidden = true; askBox.replaceChildren(); if (fn) { fn(); } });
+		}
+		askBox.append(row);
+		askBox.hidden = false;
+	}
+
+	// ---------- Ustawienia: zapis/odczyt ----------
+	const FIELD_KEYS = ['mode', 'packs', 'deff', 'spy', 'limit', 'minSend', 'maxPct', 'minAvail', 'strategy', 'balance'];
+	function savePrefs() {
+		const saved = {
+			v: 2,
+			fields: Object.fromEntries(FIELD_KEYS.map(k => [k, fields[k].value])),
+			split: split.checked, fillShort: fillShort.checked, autoAll: beta && autoAll.checked,
+			units: Object.fromEntries(model.units.map(u => [u, { enabled: uf[u].en.checked, pack: uf[u].pk.value, weight: uf[u].wt.value, reserve: uf[u].re.value }]))
+		};
+		try { localStorage.setItem(prefKey, JSON.stringify(saved)); return true; } catch (_) { return false; }
+	}
+	(function loadPrefs() {
+		const s = readJson(prefKey);
+		if (!s) { return; }
+		const f = s.fields || {};
+		if (s.v !== 2) {
+			// Ustawienia z V1.2/V1.3: „paczki” liczyły tylko deff (liczba × wielkość)
+			if (f.mode === 'packs' && Number(f.packSize) !== 200) { f.mode = 'deff'; f.deff = Number(f.packs) * Number(f.packSize); }
+			else if (!f.mode && f.deff != null) { f.mode = 'deff'; }
+			if (f.limit == null) { delete f.limit; }
+		}
+		for (const k of FIELD_KEYS) { if (f[k] != null && f[k] !== '') { fields[k].value = String(f[k]); } }
+		if (!fields.mode.value) { fields.mode.value = 'packs'; }
+		if (typeof s.split === 'boolean') { split.checked = s.split; }
+		if (typeof s.fillShort === 'boolean') { fillShort.checked = s.fillShort; }
+		autoAll.checked = beta && !!s.autoAll;
+		for (const u of model.units) {
+			const v = s.units?.[u];
+			if (!v) { continue; }
+			uf[u].en.checked = !!v.enabled;
+			if (u !== 'spy') {
+				if (v.pack != null) { uf[u].pk.value = v.pack; }
+				uf[u].wt.value = v.weight;
+			}
+			uf[u].re.value = v.reserve;
+		}
+	})();
+
+	function updateModeInfo() {
+		const packs = fields.mode.value === 'packs';
+		packsWrap.hidden = !packs;
+		deffWrap.hidden = packs;
+		fillShort.parentElement.hidden = !packs;
+		for (const u of model.units) { uf[u].pk.parentElement.style.opacity = packs ? '' : '0.4'; }
+		if (packs) {
+			const per = model.units.filter(u => u !== 'spy' && Number(uf[u].pk.value) > 0);
+			const n = Number(fields.packs.value) || 0;
+			modeInfo.textContent = per.length
+				? `Cel: ${per.map(u => `${fmt(n * Number(uf[u].pk.value))} ${LABEL[u].toLowerCase()}`).join(' + ')} (${fmt(n)} × ${per.map(u => `${uf[u].pk.value} ${LABEL[u].toLowerCase()}`).join(' + ')}).`
+				: 'Wpisz skład paczki w tabeli jednostek (kolumna „W paczce”).';
+		} else {
+			modeInfo.textContent = `Cel: ${fmt(fields.deff.value)} deffa przeliczeniowego. Skład wynika z wojsk w wioskach.`;
+		}
+	}
+	updateModeInfo();
+
+	panel.addEventListener('input', e => { if (e.target.matches('input')) { updateModeInfo(); } });
+	panel.addEventListener('change', e => {
+		if (!settingsBox.contains(e.target)) { return; }
+		updateModeInfo();
+		if (!savePrefs()) { msg('Nie udało się zapisać ustawień w przeglądarce.', true); }
+	});
+
+	function integer(input, name, max) {
+		const raw = String(input.value).trim(), v = Number(raw);
+		if (!raw || !Number.isSafeInteger(v) || v < 0 || v > (max || 1e9)) { throw Error('Nieprawidłowa wartość: ' + name); }
+		return v;
+	}
+	function readOptions() {
+		const t = serverNow();
+		if (t == null) { throw Error('Nie odczytałem czasu serwera.'); }
+		const after = fields.after.value ? new Date(fields.after.value).getTime() : null;
+		const before = fields.before.value ? new Date(fields.before.value).getTime() : null;
+		if ((before != null && (!Number.isFinite(before) || before < t)) || (after != null && !Number.isFinite(after)) || (before != null && after != null && after > before)) {
+			throw Error('Nieprawidłowy zakres dotarcia.');
+		}
+		const o = {
+			now: t, after, before,
+			mode: fields.mode.value === 'deff' ? 'deff' : 'packs',
+			packs: integer(fields.packs, 'liczba paczek', 100000),
+			deff: integer(fields.deff, 'deff'),
+			spy: integer(fields.spy, 'zwiadowcy'),
+			limit: integer(fields.limit, 'maks. wiosek', 1000),
+			minSend: integer(fields.minSend, 'min. deffa z wioski'),
+			maxPct: integer(fields.maxPct, 'maks. % wojsk', 100),
+			minAvail: integer(fields.minAvail, 'pomiń wioski poniżej'),
+			strategy: fields.strategy.value, balance: fields.balance.value,
+			split: split.checked, fillShort: fillShort.checked,
+			weights: { ...WEIGHT }, pack: zeros(), reserve: zeros(), enabled: {}
+		};
+		for (const u of model.units) {
+			o.enabled[u] = uf[u].en.checked;
+			if (u !== 'spy') {
+				o.weights[u] = integer(uf[u].wt, LABEL[u] + ' – przelicznik', 100);
+				o.pack[u] = integer(uf[u].pk, LABEL[u] + ' – w paczce', 100000);
+			}
+			o.reserve[u] = integer(uf[u].re, LABEL[u] + ' – rezerwa');
+		}
+		if (!o.limit) { throw Error('Maks. wiosek musi być większe od 0.'); }
+		if (!o.maxPct) { throw Error('Maks. % wojsk musi być większe od 0.'); }
+		const wantDeff = o.mode === 'packs' ? o.packs * DEF.reduce((a, u) => a + o.pack[u] * o.weights[u], 0) : o.deff;
+		if (!wantDeff && !o.spy) { throw Error(o.mode === 'packs' ? 'Podaj liczbę paczek i skład paczki (kolumna „W paczce”).' : 'Podaj deff lub zwiad.'); }
+		return o;
+	}
+
+	// ---------- Formularz gry ----------
+	const rowOf = id => document.getElementById('call_village_' + id);
+	const selector = id => rowOf(id)?.querySelector('.troop-request-selector');
+	const inputOf = (id, u) => rowOf(id)?.querySelector('input.call-unit-box-' + u);
+	const allBox = () => model.table.querySelector('#place_call_select_all');
+
+	// Zgodność formularza z partią: każde aktywne pole = plan (0 dla reszty).
+	function formDiff(batch) {
+		const want = new Map(batchRows(batch).map(r => [r.id, r.send]));
+		const diffs = [];
+		for (const input of model.form.querySelectorAll('input.call-unit-box')) {
+			if (input.disabled) { continue; }
+			const id = input.closest('tr.call-village')?.id.replace('call_village_', '');
+			const u = input.closest('td[data-unit]')?.dataset.unit;
+			const expected = want.get(id)?.[u] || 0;
+			if ((Number(input.value) || 0) !== expected) { diffs.push({ id, u, expected, value: input.value }); }
+		}
+		for (const [id, send] of want) {
+			for (const u of UNITS) {
+				if (send[u] > 0 && (!inputOf(id, u) || inputOf(id, u).disabled)) { diffs.push({ id, u, expected: send[u], value: 'nieaktywne' }); }
+			}
+		}
+		return diffs;
+	}
+
+	// confirmPrev: jednocześnie potwierdź poprzednią partię (tylko gdy wpis się uda)
+	function fillBatch(index, confirmPrev) {
+		checkRevision();
+		const batch = state.plan.batches[index];
+		const fresh = readTable();
+		if (fresh.target.join('|') !== state.target) { throw Error('Cel w formularzu jest inny niż w planie. Wybierz ten sam cel albo opracuj nowy plan.'); }
+		model = fresh;
+		const t = serverNow();
+		const o = state.opts;
+		const live = new Map(fresh.rows.map(r => [r.id, r]));
+		const rows = batchRows(batch);
+
+		// Sprawdzenie przed dotknięciem formularza (bez zmian na stronie, jeśli coś się nie zgadza)
+		const missing = rows.filter(r => !live.has(r.id));
+		if (missing.length) { throw Error(`Na stronie brakuje ${missing.length} wiosek z planu (inna grupa/strona?). Pierwsza: ${missing[0].id}.`); }
+		for (const r of rows) {
+			const v = live.get(r.id);
+			for (const u of UNITS) {
+				const n = r.send[u];
+				if (!n) { continue; }
+				if (n > Math.max(0, v.counts[u] - (o.reserve[u] || 0))) { throw Error(`Za mało wojsk: ${v.name} – ${LABEL[u]} (plan ${n}, jest ${v.counts[u]}). Opracuj plan ponownie (brakującą resztę).`); }
+				const tm = v.times[u];
+				if ((o.before != null || o.after != null) && tm == null) { throw Error('Brak czasu dotarcia: ' + v.name); }
+				if ((o.before != null && t + tm > o.before) || (o.after != null && t + tm < o.after)) { throw Error('Okno dotarcia już się nie zgadza. Opracuj plan ponownie.'); }
+			}
+		}
+		const unchecked = rows.filter(r => !selector(r.id)?.checked);
+		if (unchecked.length) {
+			const all = allBox();
+			if (beta && autoAll.checked && all && !all.disabled && !all.checked) {
+				all.click(); // eksperyment Beta: natywne pole „Wybierz wszystkie”, nigdy przycisk wysyłania
+				if (rows.some(r => !selector(r.id)?.checked)) { throw Error('Gra jeszcze nie zaznaczyła wiosek. Kliknij ponownie.'); }
+			} else {
+				throw Error('Najpierw zaznacz w grze „Wybierz wszystkie” (przycisk All w panelu albo pole w nagłówku tabeli).');
+			}
+		}
+		const updates = [];
+		const want = new Map(rows.map(r => [r.id, r.send]));
+		for (const r of rows) {
+			for (const u of UNITS) {
+				if (!r.send[u]) { continue; }
+				const input = inputOf(r.id, u);
+				if (!input || input.disabled || input.readOnly) {
+					throw Error(`Pole ${LABEL[u]} jest nieaktywne (${live.get(r.id).name}). Zaznacz kolumnę „${LABEL[u]}” w nagłówku tabeli gry.`);
+				}
+				if (r.send[u] > Number(input.max || Infinity)) { throw Error(`Za mało wojsk: ${live.get(r.id).name} – ${LABEL[u]}.`); }
+				updates.push([input, r.send[u]]);
+			}
+		}
+		// Pozostałe aktywne pola (także topory, LK, tarany, rycerz, szlachta) – na zero
+		for (const input of model.form.querySelectorAll('input.call-unit-box')) {
+			if (input.disabled || !(Number(input.value) || String(input.value).trim())) { continue; }
+			const id = input.closest('tr.call-village')?.id.replace('call_village_', '');
+			const u = input.closest('td[data-unit]')?.dataset.unit;
+			if (!(want.get(id)?.[u] > 0)) {
+				if (input.readOnly) { throw Error('Nie można wyzerować pola tylko do odczytu.'); }
+				updates.push([input, 0]);
+			}
+		}
+		// Zapis „partia wpisana” przed zmianą formularza; migawka stanów do późniejszej kontroli wysłania
+		const snap = {};
+		rows.forEach(r => { snap[r.id] = UNITS.map(u => live.get(r.id).counts[u]); });
+		const done = confirmPrev && state.pending ? [...state.done, state.pending.batch] : state.done;
+		saveState({ ...state, done, pending: { batch: index, at: Date.now(), snap } });
+		for (const [input, n] of updates) {
+			if (Number(input.value) === n && String(input.value).trim() !== '') { continue; }
+			input.value = String(n);
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+			input.dispatchEvent(new Event('change', { bubbles: true }));
+		}
+		filledHere = true;
+		guardOff = false;
+		const diff = formDiff(batch);
+		render();
+		if (diff.length) { throw Error(`Gra zmieniła ${diff.length} pól formularza. NIE WYSYŁAJ – kliknij „Wpisz ponownie”.`); }
+		const sum = batchSum(batch);
+		msg(`Wpisano partię ${index + 1} (${batchName(batch)}): ${rows.length} wiosek, ${UNITS.filter(u => sum[u]).map(u => `${LABEL[u]} ${fmt(sum[u])}`).join(', ')}. Sprawdź i wyślij przyciskiem gry „Wysyłanie wsparcia”.`);
+		// Kontrola po chwili: gdyby gra asynchronicznie nadpisała pola
+		setTimeout(() => { if (filledHere && state?.pending && formDiff(batch).length) { msg('Gra zmieniła formularz po wpisaniu. NIE WYSYŁAJ – kliknij „Wpisz ponownie”.', true); } }, 400);
+	}
+
+	// Strażnik: przy wysyłaniu sprawdza, czy formularz nadal odpowiada wpisanej partii.
+	// Niczego nie klika ani nie wysyła – tylko zatrzymuje wysłanie, gdy formularz różni się od planu.
+	function guard(e) {
+		if (!filledHere || guardOff || !state?.pending) { return; }
+		const btn = e.type === 'click' ? e.target.closest('input[type=submit],button[type=submit],#place_call_form_submit') : null;
+		if (e.type === 'click' && (!btn || btn.classList.contains('evt-button-fill'))) { return; }
+		const diff = formDiff(state.plan.batches[state.pending.batch]);
+		if (!diff.length) { return; }
+		e.preventDefault();
+		e.stopImmediatePropagation();
+		e.stopPropagation();
+		msg(`Zatrzymano wysłanie: formularz różni się od partii ${state.pending.batch + 1} w ${diff.length} polach (np. po ponownym kliknięciu „Wybierz wszystkie”).`, true);
+		ask('Formularz nie zgadza się z planem. Co zrobić?', [
+			['Wpisz partię ponownie', () => { const i = state.pending.batch; resetPending(false); fillBatch(i); }],
+			['Wyślę ręcznie bez kontroli', () => { guardOff = true; msg('Kontrola wyłączona dla tej partii. Wyślij przyciskiem gry.'); }],
+			['Anuluj', null]
+		]);
+	}
+	model.form.addEventListener('submit', guard, true);
+	model.form.addEventListener('click', guard, true);
+
+	function resetPending(keepMsg) {
+		checkRevision();
+		saveState({ ...state, pending: null });
+		filledHere = false;
+		if (!keepMsg) { msg('Odblokowano partię.'); }
+	}
+	function confirmSent() {
+		checkRevision();
+		const i = state.pending.batch;
+		saveState({ ...state, done: [...state.done, i], pending: null });
+		filledHere = false;
+		return i;
+	}
+
+	// Dowód z tabeli: o ile spadły stany wiosek z partii od chwili wpisu (rekrutacja i powroty mogą zawyżać stany).
+	function evidence() {
+		const p = state.pending;
+		const batch = state.plan.batches[p.batch];
+		const live = new Map(model.rows.map(r => [r.id, r]));
+		let planned = 0, dropped = 0, seen = 0;
+		for (const r of batchRows(batch)) {
+			const v = live.get(r.id);
+			const before = p.snap?.[r.id];
+			if (!v || !before) { continue; }
+			seen++;
+			UNITS.forEach((u, k) => { if (r.send[u]) { planned += r.send[u]; dropped += Math.min(r.send[u], Math.max(0, before[k] - v.counts[u])); } });
+		}
+		return { planned, dropped, seen, total: batch.rows.length };
+	}
+
+	// ---------- Widok planu ----------
+	const arrivalText = (r, live) => {
+		const ts = UNITS.filter(u => r.send[u] > 0).map(u => live?.times[u]);
+		if (!live || ts.some(t => t == null)) { return '—'; }
+		const t = (serverNow() || state.opts.now) + Math.max(...ts);
+		return new Date(t).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+	};
+	function render() {
+		output.replaceChildren();
+		if (!state) { settingsBox.open = true; return; }
+		const p = state.plan, o = state.opts;
+		const sent = sentTotals();
+		const short = UNITS.filter(u => p.shortage[u] > 0);
+		output.append(el('p', `Plan: deff ${fmt(p.deff)} / ${fmt(p.wantDeff)} • ${UNITS.filter(u => p.totals[u]).map(u => `${LABEL[u]} ${fmt(p.totals[u])}`).join(' • ')}`, { class: short.length ? 'po-warn' : 'po-ok' }));
+		if (short.length) { output.append(el('p', 'Brakuje: ' + short.map(u => `${LABEL[u]} ${fmt(p.shortage[u])}`).join(', ') + '. Zmniejsz liczbę paczek („Maks.”), włącz uzupełnianie innym deffem albo zmień limity.', { class: 'po-warn' })); }
+		if (p.stats) { output.append(el('p', `Wiosek: ${p.stats.villages} • deff z wioski: ${fmt(p.stats.minDeff)}–${fmt(p.stats.maxDeff)} • najdłuższa odbudowa to ${p.stats.ratio}× średniej (koszary i stajnia liczone osobno, przy równych poziomach budynków).`, { class: 'po-note' })); }
+		const ageH = (Date.now() - state.created) / 36e5;
+		if (ageH > 24) { output.append(el('p', `Plan sprzed ${Math.floor(ageH)} h. Wpis sprawdza aktualne stany wojsk.`, { class: 'po-note' })); }
+		const list = el('div', null, { class: 'po-note' });
+		p.batches.forEach((b, i) => {
+			const mark = state.done.includes(i) ? '✓' : state.pending?.batch === i ? '…' : '○';
+			const s = batchSum(b);
+			list.append(el('div', `${mark} ${i + 1}. ${batchName(b)} – ${b.rows.length} wiosek (${UNITS.filter(u => s[u]).map(u => `${LABEL[u]} ${fmt(s[u])}`).join(', ')})${state.done.includes(i) ? ' – potwierdzona' : state.pending?.batch === i ? ' – wpisana, czeka na potwierdzenie' : ''}`));
+		});
+		output.append(list);
+		if (UNITS.some(u => sent[u])) { output.append(el('p', 'Potwierdzone jako wysłane: ' + UNITS.filter(u => sent[u]).map(u => `${LABEL[u]} ${fmt(sent[u])}`).join(', '), { class: 'po-note' })); }
+
+		const box = el('div', null, { class: 'po-box' });
+		output.append(box);
+		const btns = el('div', null, { class: 'po-actions' });
+		const live = new Map(model.rows.map(r => [r.id, r]));
+
+		if (state.pending) {
+			const i = state.pending.batch;
+			const next = p.batches.findIndex((_, j) => j !== i && !state.done.includes(j));
+			if (filledHere) {
+				box.append(el('p', `Partia ${i + 1} wpisana. Sprawdź formularz i wyślij przyciskiem gry „Wysyłanie wsparcia”.`, { class: 'po-ok' }));
+				button(btns, 'Wpisz ponownie', () => { resetPending(true); fillBatch(i); });
+				button(btns, 'Cofnij wpis (nie wysyłam)', () => { resetPending(); render(); });
+			} else {
+				const ev = evidence();
+				const pct = ev.planned ? Math.round(100 * ev.dropped / ev.planned) : 0;
+				box.append(el('p', `Partia ${i + 1} (${batchName(p.batches[i])}) była wpisana. Czy ją wysłałeś?`, { class: 'po-warn' }));
+				box.append(el('p', ev.seen
+					? `Od wpisu w tych wioskach ubyło ${fmt(ev.dropped)} z ${fmt(ev.planned)} wpisanych jednostek (${pct}%)${ev.seen < ev.total ? `; nie widać ${ev.total - ev.seen} wiosek` : ''}. Rekrutacja i powroty mogą zaniżać ten wynik – w razie wątpliwości sprawdź Przegląd → Rozkazy.`
+					: 'Wiosek z tej partii nie ma na stronie – sprawdź wysłanie w Przegląd → Rozkazy.', { class: 'po-note' }));
+				if (next >= 0) {
+					button(btns, `Wysłana – wpisz partię ${next + 1}`, () => fillBatch(next, true), 'po-main');
+				}
+				button(btns, next >= 0 ? 'Wysłana – tylko potwierdź' : 'Wysłana – potwierdź', () => { confirmSent(); render(); msg('Potwierdzono wysłanie partii.'); }, next >= 0 ? '' : 'po-main');
+				button(btns, 'Nie wysłana – wpisz ponownie', () => { resetPending(true); fillBatch(i); });
+			}
+			addAllLabel(btns);
+			box.append(btns);
+			return;
+		}
+		const open = nextOpen();
+		if (open < 0) {
+			box.append(el('p', 'Wszystkie partie potwierdzone. Plan zakończony.', { class: 'po-ok' }));
+			if (state.done.length) { button(btns, 'Cofnij ostatnie potwierdzenie', undoLast); }
+			box.append(btns);
+			return;
+		}
+		if (!p.batches[batchView] || state.done.includes(batchView)) { batchView = open; }
+		const b = p.batches[batchView];
+		if (p.batches.length > 1) {
+			const pick = el('select');
+			p.batches.forEach((x, j) => pick.append(el('option', `${j + 1}. ${batchName(x)} (${x.rows.length} wiosek)${state.done.includes(j) ? ' ✓' : ''}`, { value: String(j) })));
+			pick.value = String(batchView);
+			pick.addEventListener('change', () => { batchView = Number(pick.value); render(); });
+			const l = el('label', 'Partia: ', { class: 'po-field' }); l.append(pick); box.append(l);
+		}
+		addAllLabel(btns);
+		button(btns, `Wpisz partię ${batchView + 1}`, () => fillBatch(batchView), 'po-main');
+		button(btns, 'Lista do skopiowania', () => {
+			const t = el('textarea', null, { readonly: '', rows: '8' });
+			t.style.width = '100%';
+			t.value = `Cel: ${state.target}\nPartia ${batchView + 1}: ${batchName(b)}\n` + batchRows(b).map(r => {
+				const v = live.get(r.id);
+				return `${v ? v.xy.join('|') : r.id} | ${UNITS.filter(u => r.send[u]).map(u => `${LABEL[u]}: ${r.send[u]}`).join(', ')}`;
+			}).join('\n');
+			box.querySelector('textarea')?.remove();
+			box.append(t);
+		});
+		if (state.done.length) { button(btns, 'Cofnij ostatnie potwierdzenie', undoLast); }
+		box.append(btns);
+		box.append(el('p', 'Kolejność: 1) „Wybierz wszystkie” (All), 2) „Wpisz partię”, 3) przycisk gry „Wysyłanie wsparcia”. Pozostałe aktywne pola są zerowane, także jednostki ofensywne, rycerz i szlachta.', { class: 'po-note' }));
+		const det = el('details');
+		det.append(el('summary', `Rozkład partii (${b.rows.length} wiosek)`));
+		const tbl = el('table', null, { class: 'vis' });
+		const hr = el('tr');
+		['Wioska', 'Odl.', ...b.units.map(u => LABEL[u]), 'Dotarcie*'].forEach(s => hr.append(el('th', s)));
+		tbl.append(hr);
+		const sum = zeros();
+		batchRows(b).forEach(r => {
+			const v = live.get(r.id);
+			const tr = el('tr');
+			tr.append(el('td', v ? v.name : `(brak na stronie: ${r.id})`), el('td', v ? v.dist.toFixed(1) : '—'));
+			b.units.forEach(u => { tr.append(el('td', fmt(r.send[u]))); sum[u] += r.send[u]; });
+			tr.append(el('td', arrivalText(r, v)));
+			tbl.append(tr);
+		});
+		const tot = el('tr');
+		tot.append(el('th', 'Razem'), el('th', ''));
+		b.units.forEach(u => tot.append(el('th', fmt(sum[u]))));
+		tot.append(el('th', ''));
+		tbl.append(tot);
+		const sc = el('div', null, { class: 'po-scroll' });
+		sc.append(tbl);
+		det.append(sc, el('p', '* Przy wysłaniu teraz. Zawsze sprawdź w grze.', { class: 'po-note' }));
+		box.append(det);
+	}
+
+	// Etykieta połączona z natywnym polem „Wybierz wszystkie”: kliknięcie w nią to kliknięcie gracza
+	// w pole gry (zachowanie HTML <label for>), skrypt sam niczego nie zaznacza.
+	function addAllLabel(parent) {
+		const all = allBox();
+		if (!all || !all.id) { return; }
+		const l = el('label', all.checked ? '☑ Wybierz wszystkie (zaznaczone)' : '☐ Wybierz wszystkie (All)', { for: all.id, class: 'btn' });
+		parent.append(l);
+	}
+	allBox()?.addEventListener('change', () => { if (state) { render(); } });
+
+	function undoLast() {
+		ask('Cofnąć ostatnie potwierdzenie? Użyj tego tylko, jeśli partia NIE została wysłana.', [
+			['Tak, cofnij', () => {
+				checkRevision();
+				const done = state.done.slice();
+				const last = done.pop();
+				saveState({ ...state, done });
+				batchView = last;
+				render();
+				msg(`Partia ${last + 1} znów czeka na wpis.`);
+			}],
+			['Anuluj', null]
+		]);
+	}
+
+	// ---------- Opracowanie planu ----------
+	function planStats(rows, w) {
+		const loads = rows.map(r => rebuildOf(r.send)).filter(x => x > 0);
+		const deffs = rows.map(r => deffOf(r.send, w)).filter(x => x > 0);
+		const avg = loads.reduce((a, b) => a + b, 0) / (loads.length || 1);
+		return {
+			villages: rows.length,
+			minDeff: deffs.length ? Math.min(...deffs) : 0,
+			maxDeff: deffs.length ? Math.max(...deffs) : 0,
+			ratio: loads.length ? (Math.max(...loads) / avg).toFixed(2).replace('.', ',') : '1'
+		};
+	}
+	function generate(already) {
+		model = readTable();
+		showHeader();
+		const o = readOptions();
+		o.already = already || zeros();
+		const plan = makePlan(model.rows, o);
+		if (!plan.batches.length) { msg('Brak wojsk spełniających ustawienia. Poprzedni plan bez zmian.', true); return; }
+		const compact = {
+			batches: plan.batches.map(b => ({ units: b.units, rows: b.rows.map(packRow) })),
+			totals: plan.totals, deff: plan.deff, wantDeff: plan.wantDeff, wantSpy: plan.wantSpy, shortage: plan.shortage,
+			stats: planStats(plan.rows, o.weights)
+		};
+		delete o.already;
+		saveState({ schema: 3, version: VERSION, target: model.target.join('|'), created: Date.now(), opts: o, plan: compact, done: [], pending: null });
+		savePrefs();
+		batchView = 0;
+		filledHere = false;
+		settingsBox.open = false;
+		render();
+		const short = UNITS.filter(u => plan.shortage[u] > 0);
+		msg(`Plan gotowy: ${plan.batches.length} ${plan.batches.length === 1 ? 'partia' : 'partie'}, ${plan.rows.length} wiosek${already ? ' (brakująca reszta)' : ''}.` + (short.length ? ' Są braki – szczegóły poniżej.' : ''), short.length > 0);
+	}
+
+	button(actions, 'Opracuj plan', () => {
+		if (state?.pending) { throw Error('Najpierw rozstrzygnij wpisaną partię (wysłana / nie wysłana).'); }
+		if (state && nextOpen() >= 0) {
+			const sent = sentTotals();
+			const anySent = UNITS.some(u => sent[u]);
+			ask(anySent
+				? 'Masz niedokończony plan z potwierdzonymi partiami. Nowy plan od zera wyśle obstawę drugi raz.'
+				: 'Masz niedokończony plan. Zastąpić go?', [
+				...(anySent ? [['Zaplanuj brakującą resztę', () => { try { generate(sent); } catch (e) { msg(e.message, true); } }]] : []),
+				[anySent ? 'Nowy plan od zera' : 'Zastąp plan', () => { try { generate(null); } catch (e) { msg(e.message, true); } }],
+				['Anuluj', null]
+			]);
+			return;
+		}
+		generate(null);
+	}, 'po-main');
+	button(actions, 'Usuń plan', () => {
+		if (!state) { msg('Brak zapisanego planu.'); return; }
+		ask('Usunąć zapisany plan? Nie zmienia to żadnych rozkazów w grze.', [
+			['Usuń', () => { try { saveState(null); filledHere = false; render(); msg('Usunięto plan.'); } catch (e) { msg(e.message, true); } }],
+			['Anuluj', null]
+		]);
+	});
+	button(actions, 'Zamknij', () => panel.remove());
+	button(sizeRow, 'Ustaw 1000 wiosek na stronę', () => {
+		const input = document.querySelector('#change_pagesize input[name="page_size"]');
+		if (!input || input.disabled || input.readOnly) { throw Error('Nie znalazłem pola liczby wiosek na stronę.'); }
+		input.value = '1000';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		input.dispatchEvent(new Event('change', { bubbles: true }));
+		msg('Wpisano 1000. Kliknij w grze „Zmień”, aby przeładować tabelę.');
+	});
+	maxBtn.addEventListener('click', () => {
+		try {
+			const o = readOptions();
+			if (!DEF.some(u => o.pack[u] > 0)) { throw Error('Wpisz skład paczki (kolumna „W paczce”).'); }
+			const n = maxPacks(model.rows, o);
+			fields.packs.value = String(n);
+			updateModeInfo();
+			savePrefs();
+			msg(`Wojska na stronie wystarczą na ${fmt(n)} paczek (z rezerwami, okna dotarcia i limitu wiosek).`);
+		} catch (e) { msg(e.message, true); }
+	});
+
+	// Drugie kliknięcie skrótu: wpis kolejnej partii (gdy nic nie czeka na potwierdzenie).
+	panel.poShortcut = () => {
+		try {
+			if (!state) { msg('Ustaw parametry i opracuj plan.'); return; }
+			if (state.pending) {
+				msg(filledHere ? 'Partia jest wpisana – wyślij ją przyciskiem gry.' : 'Najpierw potwierdź, czy poprzednia partia została wysłana.', !filledHere);
+				return;
+			}
+			const i = nextOpen();
+			if (i < 0) { msg('Plan zakończony.'); return; }
+			fillBatch(state.done.includes(batchView) ? i : batchView);
+		} catch (e) { msg(e.message, true); }
+	};
+
+	// ---------- Przywrócenie zapisanego planu ----------
+	try { if (planKey()) { storedRaw = localStorage.getItem(planKey()); state = JSON.parse(storedRaw || 'null'); } } catch (_) { state = null; }
+	if (!(state?.schema === 3 && state.target === model.target.join('|') && Array.isArray(state.plan?.batches) && Array.isArray(state.done))) {
+		state = null;
+	} else if (state.pending && !Number.isInteger(state.pending.batch)) {
+		state.pending = null;
+	}
+	render();
+	if (state) { msg(state.pending ? 'Przywrócono plan. Potwierdź, czy wpisana partia została wysłana.' : 'Przywrócono plan. Możesz wpisać kolejną partię.'); }
+	model.form.before(panel);
 })();
