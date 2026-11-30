@@ -571,6 +571,7 @@
 	const maxBtn = el('button', 'Maks.', { type: 'button', class: 'btn', title: 'Wpisz tyle, ile mogą oddać wioski na stronie' });
 	const rowFor = key => { const r = el('div', null, { class: 'po-row' }); fields[key].replaceWith(r); r.append(fields[key]); return r; };
 	const packsRow = rowFor('packs'), deffRow = rowFor('deff');
+	modeWrap.style.gridColumn = '1 / -1'; // wybór w osobnym wierszu, pola pod nim
 	packsRow.append(maxBtn);
 
 	// Więcej ustawień
