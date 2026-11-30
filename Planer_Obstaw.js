@@ -332,6 +332,12 @@
 	const PLAN_TTL_DAYS = 14;
 	const LABEL = { spear: 'Piki', sword: 'Miecze', archer: 'Łuki', heavy: 'CK', spy: 'Zwiad' };
 	const fmt = n => Number(n || 0).toLocaleString('pl-PL');
+	// Odmiana: 1 wioska, 2–4 wioski, 5+ wiosek (12–14 wiosek); tak samo partia/paczka
+	const plural = (n, one, few, many) => {
+		const t = n % 100, u = n % 10;
+		return `${fmt(n)} ${n === 1 ? one : u >= 2 && u <= 4 && (t < 12 || t > 14) ? few : many}`;
+	};
+	const vil = n => plural(n, 'wioska', 'wioski', 'wiosek');
 	const gd = typeof game_data === 'object' && game_data ? game_data : {};
 
 	const toast = (text, bad) => {
@@ -800,7 +806,7 @@
 
 		// Sprawdzenie przed dotknięciem formularza (bez zmian na stronie, jeśli coś się nie zgadza)
 		const missing = rows.filter(r => !live.has(r.id));
-		if (missing.length) { throw Error(`Na stronie brakuje ${missing.length} wiosek z planu (inna grupa/strona?). Pierwsza: ${missing[0].id}.`); }
+		if (missing.length) { throw Error(`Na stronie brakuje ${vil(missing.length)} z planu (inna grupa/strona?). Pierwsza: ${missing[0].id}.`); }
 		for (const r of rows) {
 			const v = live.get(r.id);
 			for (const u of UNITS) {
@@ -862,7 +868,7 @@
 		render();
 		if (diff.length) { throw Error(`Gra zmieniła ${diff.length} pól formularza. NIE WYSYŁAJ – kliknij „Wpisz ponownie”.`); }
 		const sum = batchSum(batch);
-		msg(`Wpisano partię ${index + 1} (${batchName(batch)}): ${rows.length} wiosek, ${UNITS.filter(u => sum[u]).map(u => `${LABEL[u]} ${fmt(sum[u])}`).join(', ')}. Sprawdź i wyślij przyciskiem gry „Wysyłanie wsparcia”.`);
+		msg(`Wpisano partię ${index + 1} (${batchName(batch)}): ${vil(rows.length)}, ${UNITS.filter(u => sum[u]).map(u => `${LABEL[u]} ${fmt(sum[u])}`).join(', ')}. Sprawdź i wyślij przyciskiem gry „Wysyłanie wsparcia”.`);
 		// Kontrola po chwili: gdyby gra asynchronicznie nadpisała pola
 		setTimeout(() => { if (filledHere && askBox.hidden && state?.pending && formDiff(batch).length) { msg('Gra zmieniła formularz po wpisaniu. NIE WYSYŁAJ – kliknij „Wpisz ponownie”.', true); } }, 400);
 	}
@@ -948,7 +954,7 @@
 		p.batches.forEach((b, i) => {
 			const mark = state.done.includes(i) ? '✓' : state.pending?.batch === i ? '…' : '○';
 			const s = batchSum(b);
-			list.append(el('div', `${mark} ${i + 1}. ${batchName(b)} – ${b.rows.length} wiosek (${UNITS.filter(u => s[u]).map(u => `${LABEL[u]} ${fmt(s[u])}`).join(', ')})${state.done.includes(i) ? ' – potwierdzona' : state.pending?.batch === i ? ' – wpisana, czeka na potwierdzenie' : ''}`));
+			list.append(el('div', `${mark} ${i + 1}. ${batchName(b)} – ${vil(b.rows.length)} (${UNITS.filter(u => s[u]).map(u => `${LABEL[u]} ${fmt(s[u])}`).join(', ')})${state.done.includes(i) ? ' – potwierdzona' : state.pending?.batch === i ? ' – wpisana, czeka na potwierdzenie' : ''}`));
 		});
 		output.append(list);
 		if (UNITS.some(u => sent[u])) { output.append(el('p', 'Potwierdzone jako wysłane: ' + UNITS.filter(u => sent[u]).map(u => `${LABEL[u]} ${fmt(sent[u])}`).join(', '), { class: 'po-note' })); }
@@ -993,7 +999,7 @@
 		const b = p.batches[batchView];
 		if (p.batches.length > 1) {
 			const pick = el('select');
-			p.batches.forEach((x, j) => pick.append(el('option', `${j + 1}. ${batchName(x)} (${x.rows.length} wiosek)${state.done.includes(j) ? ' ✓' : ''}`, { value: String(j) })));
+			p.batches.forEach((x, j) => pick.append(el('option', `${j + 1}. ${batchName(x)} (${vil(x.rows.length)})${state.done.includes(j) ? ' ✓' : ''}`, { value: String(j) })));
 			pick.value = String(batchView);
 			pick.addEventListener('change', () => { batchView = Number(pick.value); render(); });
 			const l = el('label', 'Partia: ', { class: 'po-field' }); l.append(pick); box.append(l);
@@ -1014,7 +1020,7 @@
 		box.append(btns);
 		box.append(el('p', 'Kolejność: 1) „Wybierz wszystkie” (All), 2) „Wpisz partię”, 3) przycisk gry „Wysyłanie wsparcia”. Pozostałe aktywne pola są zerowane, także jednostki ofensywne, rycerz i szlachta.', { class: 'po-note' }));
 		const det = el('details');
-		det.append(el('summary', `Rozkład partii (${b.rows.length} wiosek)`));
+		det.append(el('summary', `Rozkład partii (${vil(b.rows.length)})`));
 		const tbl = el('table', null, { class: 'vis' });
 		const hr = el('tr');
 		['Wioska', 'Odl.', ...b.units.map(u => LABEL[u]), 'Dotarcie*'].forEach(s => hr.append(el('th', s)));
@@ -1096,7 +1102,7 @@
 		settingsBox.open = false;
 		render();
 		const short = UNITS.filter(u => plan.shortage[u] > 0).length > 0 || plan.missingDeff > 0 ? [1] : [];
-		msg(`Plan gotowy: ${plan.batches.length} ${plan.batches.length === 1 ? 'partia' : 'partie'}, ${plan.rows.length} wiosek${already ? ' (brakująca reszta)' : ''}.` + (short.length ? ' Są braki – szczegóły poniżej.' : ''), short.length > 0);
+		msg(`Plan gotowy: ${plural(plan.batches.length, 'partia', 'partie', 'partii')}, ${vil(plan.rows.length)}${already ? ' (brakująca reszta)' : ''}.` + (short.length ? ' Są braki – szczegóły poniżej.' : ''), short.length > 0);
 	}
 
 	button(actions, 'Opracuj plan', () => {
@@ -1150,7 +1156,7 @@
 			if (o.inputMode === 'units') { fields.deff.value = String(total); } else { fields.packs.value = String(n); }
 			updateModeInfo();
 			savePrefs();
-			msg(`Wioski na stronie mogą oddać ${fmt(n)} paczek (${fmt(total)} deffa) – po odjęciu „Zostaw w wiosce” i z limitami wiosek.`);
+			msg(`Wioski na stronie mogą oddać ${plural(n, 'paczkę', 'paczki', 'paczek')} (${fmt(total)} deffa) – po odjęciu „Zostaw w wiosce” i z limitami wiosek.`);
 		} catch (e) { msg(e.message, true); }
 	});
 
