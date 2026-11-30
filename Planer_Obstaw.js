@@ -78,10 +78,10 @@
 
 	// Rozdziela need sztuk jednostki u między wioski: zawsze do najmniej obciążonej
 	// (obciążenie budynku, w którym u się rekrutuje). Porcje małe, więc wynik jest równy.
-	function spread(villages, u, need, cost) {
+	function spread(villages, u, need) {
 		if (need <= 0) { return 0; }
-		const b = cost === 'deff' ? 'd' : BUILDING[u];
-		const unitCost = cost === 'deff' ? (WEIGHT[u] || 1) : BUILD[u];
+		const b = BUILDING[u];
+		const unitCost = BUILD[u];
 		const holders = villages.filter(v => v.cap[u] > v.send[u]);
 		if (!holders.length) { return 0; }
 		const chunk = Math.max(1, Math.floor(need / (holders.length * 16)));
@@ -100,9 +100,9 @@
 	// Wyrównanie po rozdziale: szuka ścieżki przeniesień od najbardziej obciążonej wioski do wioski
 	// wyraźnie lżejszej, także przez pośredników (np. miecze A→B, a piki B→C), i przesuwa jednostki,
 	// dopóki zmniejsza to największe obciążenie. Działa osobno dla koszar i stajni.
-	function rebalance(villages, cost) {
-		const buckets = cost === 'deff' ? [['d', DEF]] : [['b', ['spear', 'sword', 'archer']], ['s', ['heavy']]];
-		const unitCost = u => cost === 'deff' ? WEIGHT[u] : BUILD[u];
+	function rebalance(villages) {
+		const buckets = [['b', ['spear', 'sword', 'archer']], ['s', ['heavy']]];
+		const unitCost = u => BUILD[u];
 		for (const [b, units] of buckets) {
 			const step = Math.max(...units.map(unitCost));
 			for (let iter = 0; iter < 20000; iter++) {
@@ -189,19 +189,15 @@
 	};
 
 	/*
-	 * o.mode 'packs': o.pack = jednostki w jednej paczce, o.packs = liczba paczek.
-	 * o.mode 'deff' : o.deff = deff przeliczeniowy (wagi o.weights), skład jak w wioskach.
-	 * Zwraca wyłącznie plan; niczego nie wysyła.
+	 * o.deff = deff przeliczeniowy do wysłania (wagi o.weights, np. CK ×4), o.spy = zwiad.
+	 * Skład wynika z wojsk dostępnych w wybranych wioskach. Zwraca wyłącznie plan; niczego nie wysyła.
 	 */
 	function makePlan(rows, o) {
 		const w = o.weights;
-		const packMode = o.mode === 'packs';
-		const used = DEF.filter(u => packMode ? (o.pack[u] > 0 || (o.fillShort && w[u] > 0)) : w[u] > 0);
+		const used = DEF.filter(u => w[u] > 0);
 		// already: jednostki z potwierdzonych partii poprzedniego planu (planowanie brakującej reszty)
 		const already = o.already || zeros();
-		const wantUnits = zeros();
-		DEF.forEach(u => { wantUnits[u] = packMode ? Math.max(0, o.packs * (o.pack[u] || 0) - already[u]) : 0; });
-		const wantDeff = packMode ? deffOf(wantUnits, w) : Math.max(0, o.deff - deffOf(already, w));
+		const wantDeff = Math.max(0, o.deff - deffOf(already, w));
 		const wantSpy = Math.max(0, (o.spy || 0) - already.spy);
 
 		const all = rows.map(r => {
@@ -210,12 +206,11 @@
 			if (!wantSpy) { cap.spy = 0; }
 			const capacity = deffOf(cap, w);
 			const ts = DEF.filter(u => cap[u] > 0).map(u => r.times[u] ?? Infinity);
-			return { ...r, cap, capacity, slowest: ts.length ? Math.max(...ts) : Infinity, send: zeros(), load: { b: 0, s: 0, d: 0 } };
+			return { ...r, cap, capacity, slowest: ts.length ? Math.max(...ts) : Infinity, send: zeros(), load: { b: 0, s: 0 } };
 		});
 
 		// Wybór wiosek do deffa
-		const floor = Math.max(o.minAvail || 0, o.minSend || 0);
-		const eligible = wantDeff > 0 ? all.filter(v => v.capacity > 0 && v.capacity >= floor) : [];
+		const eligible = wantDeff > 0 ? all.filter(v => v.capacity > 0 && v.capacity >= (o.minSend || 0)) : [];
 		eligible.sort((a, b) => (STRATEGY[o.strategy] || STRATEGY.equal)(a, b) || a.dist - b.dist || String(a.id).localeCompare(String(b.id)));
 		let k = Math.min(o.limit, eligible.length);
 		if (o.minSend > 0) { k = Math.min(k, Math.max(1, Math.floor(wantDeff / o.minSend))); }
@@ -225,24 +220,7 @@
 		// Ile sztuk każdej jednostki (T_u)
 		const target = zeros();
 		const shortage = zeros();
-		if (packMode) {
-			for (const u of DEF) {
-				const want = wantUnits[u];
-				target[u] = Math.min(want, sumCap(u));
-				shortage[u] = want - target[u];
-			}
-			let missing = DEF.reduce((a, u) => a + shortage[u] * w[u], 0);
-			if (o.fillShort && missing > 0) {
-				// Brak jednej jednostki uzupełniany innymi (wg przelicznika), proporcjonalnie do zapasu.
-				const spare = DEF.map(u => w[u] > 0 ? (sumCap(u) - target[u]) * w[u] : 0);
-				const extra = apportion(Math.min(missing, spare.reduce((a, b) => a + b, 0)), spare);
-				DEF.forEach((u, i) => { const n = Math.floor(extra[i] / w[u] || 0); target[u] += n; missing -= n * w[u]; });
-				for (const u of DEF.filter(x => w[x] > 0).sort((a, b) => w[a] - w[b])) {
-					const n = Math.min(sumCap(u) - target[u], Math.floor(missing / w[u]));
-					if (n > 0) { target[u] += n; missing -= n * w[u]; }
-				}
-			}
-		} else {
+		{
 			const capDeff = DEF.map(u => sumCap(u) * w[u]);
 			const totalCap = capDeff.reduce((a, b) => a + b, 0);
 			const goal = Math.min(wantDeff, totalCap);
@@ -267,14 +245,13 @@
 		}
 
 		// Rozdział: najpierw jednostki najrzadsze (najbardziej ograniczone), potem reszta.
-		const cost = o.balance === 'deff' ? 'deff' : 'time';
 		const holders = u => chosen.filter(v => v.cap[u] > 0).length;
 		const order = DEF.filter(u => target[u] > 0)
 			.sort((a, b) => holders(a) - holders(b) || target[b] / sumCap(b) - target[a] / sumCap(a));
-		for (const u of order) { spread(chosen, u, target[u], cost); }
-		rebalance(chosen, cost);
+		for (const u of order) { spread(chosen, u, target[u]); }
+		rebalance(chosen);
 
-			// Zwiad (osobna partia): z jak najmniejszej liczby wiosek – najpierw tych z największym zwiadem.
+		// Zwiad (osobna partia): z jak najmniejszej liczby wiosek – najpierw tych z największym zwiadem.
 		if (wantSpy > 0) {
 			let got = 0;
 			for (const v of all.filter(x => x.cap.spy > 0).sort((a, b) => b.cap.spy - a.cap.spy)) {
@@ -308,19 +285,9 @@
 		};
 	}
 
-	// Największa możliwa liczba paczek przy obecnych ustawieniach (bez limitu min. z wioski).
-	function maxPacks(rows, o) {
-		const sums = zeros();
-		const picked = rows.map(r => capsOf(r, o)).map(cap => ({ cap, d: deffOf(cap, o.weights) }))
-			.filter(x => x.d > 0 && x.d >= (o.minAvail || 0)).sort((a, b) => b.d - a.d).slice(0, o.limit);
-		picked.forEach(x => DEF.forEach(u => { sums[u] += x.cap[u]; }));
-		const units = DEF.filter(u => o.pack[u] > 0);
-		return units.length ? Math.min(...units.map(u => Math.floor(sums[u] / o.pack[u]))) : 0;
-	}
-
 	// Eksport czystej logiki do testów offline (Node); w grze ta gałąź się nie wykonuje.
 	if (typeof module === 'object' && module.exports && typeof document === 'undefined') {
-		module.exports = { makePlan, maxPacks, capsOf, apportion, rebuildOf, deffOf, UNITS, DEF, WEIGHT, BUILD, SPEED_GROUPS, zeros };
+		module.exports = { makePlan, capsOf, apportion, rebuildOf, deffOf, UNITS, DEF, WEIGHT, BUILD, SPEED_GROUPS, zeros };
 		return;
 	}
 
@@ -618,8 +585,6 @@
 		return box;
 	};
 	const split = check('Osobne partie według prędkości', true, 'Piki + łuki, miecze, CK i zwiad idą osobno, każda partia w swoim tempie. Wyłączone: jeden rozkaz w tempie najwolniejszej jednostki.');
-	// „Wpisz partię” sam zaznacza natywne „Wybierz wszystkie” (pole wyboru wiosek, nigdy przycisk wysyłania).
-	const autoAll = { checked: true };
 	settingsBox.append(checks);
 	settingsBox.append(el('div', 'Strona', { class: 'po-sec' }));
 	settingsBox.append(el('p', 'Plan obejmuje tylko wioski widoczne na tej stronie. Ustaw 1000 wiosek na stronę; przy większej liczbie wybierz w grze grupę.', { class: 'po-hint' }));
@@ -656,7 +621,7 @@
 		const saved = {
 			v: 6,
 			fields: Object.fromEntries(FIELD_KEYS.map(k => [k, fields[k].value])),
-			split: split.checked, autoAll: autoAll.checked,
+			split: split.checked,
 			units: Object.fromEntries(model.units.map(u => [u, { enabled: uf[u].en.checked, weight: uf[u].wt.value, reserve: uf[u].re.value }]))
 		};
 		try { localStorage.setItem(prefKey, JSON.stringify(saved)); return true; } catch (_) { return false; }
@@ -725,7 +690,6 @@
 		}
 		const o = {
 			now: t, after, before,
-			mode: 'deff',
 			inputMode: fields.inputMode.value === 'units' ? 'units' : 'packs',
 			packs: integer(fields.packs, 'liczba paczek', 100000),
 			packSize: integer(fields.packSize, 'paczka (jednostek)', 100000),
@@ -733,9 +697,7 @@
 			limit: integer(fields.limit, 'maks. wiosek', 1000),
 			minPacks: integer(fields.minPacks, 'min. paczek z wioski', 100000),
 			maxPct: integer(fields.maxPct, 'maks. % wojsk', 100),
-			minAvail: 0,
-			// Podział zawsze wg kosztu rekrutacji: miecz/łuk drożej niż pika, CK w stajni
-			strategy: fields.strategy.value, balance: 'time',
+			strategy: fields.strategy.value,
 			split: split.checked,
 			weights: { ...WEIGHT }, reserve: zeros(), enabled: {}
 		};
@@ -810,15 +772,23 @@
 				if ((o.before != null && t + tm > o.before) || (o.after != null && t + tm < o.after)) { throw Error('Okno dotarcia już się nie zgadza. Opracuj plan ponownie.'); }
 			}
 		}
-		const unchecked = rows.filter(r => !selector(r.id)?.checked);
-		if (unchecked.length) {
-			const all = allBox();
-			if (autoAll.checked && all && !all.disabled && !all.checked) {
-				all.click(); // opcja gracza: natywne pole „Wybierz wszystkie”, nigdy przycisk wysyłania
-				if (rows.some(r => !selector(r.id)?.checked)) { throw Error('Gra jeszcze nie zaznaczyła wiosek. Kliknij ponownie.'); }
-			} else {
-				throw Error('Najpierw zaznacz w grze „Wybierz wszystkie” (przycisk All w panelu albo pole w nagłówku tabeli).');
+		const all = allBox();
+		let tickedAll = false;
+		if (rows.some(r => !selector(r.id)?.checked)) {
+			// Zaznacza natywne pole „Wybierz wszystkie” (wybór wiosek) – nigdy przycisku wysyłania.
+			if (all && !all.disabled && !all.checked) {
+				all.click();
+				tickedAll = true;
 			}
+		}
+		// Gdyby dalej coś się nie zgadzało, cofnij własne zaznaczenie – inaczej w formularzu zostałyby
+		// maksima wpisane przez grę (także LK, rycerz), zanim strażnik zacznie pilnować partii.
+		const fail = text => {
+			if (tickedAll && all.checked) { all.click(); }
+			throw Error(text);
+		};
+		if (rows.some(r => !selector(r.id)?.checked)) {
+			fail('Nie udało się zaznaczyć wiosek. Zaznacz w grze „Wybierz wszystkie” w nagłówku tabeli i kliknij ponownie.');
 		}
 		const updates = [];
 		const want = new Map(rows.map(r => [r.id, r.send]));
@@ -827,9 +797,9 @@
 				if (!r.send[u]) { continue; }
 				const input = inputOf(r.id, u);
 				if (!input || input.disabled || input.readOnly) {
-					throw Error(`Pole ${LABEL[u]} jest nieaktywne (${live.get(r.id).name}). Zaznacz kolumnę „${LABEL[u]}” w nagłówku tabeli gry.`);
+					fail(`Pole ${LABEL[u]} jest nieaktywne (${live.get(r.id).name}). Zaznacz kolumnę „${LABEL[u]}” w nagłówku tabeli gry.`);
 				}
-				if (r.send[u] > Number(input.max || Infinity)) { throw Error(`Za mało wojsk: ${live.get(r.id).name} – ${LABEL[u]}.`); }
+				if (r.send[u] > Number(input.max || Infinity)) { fail(`Za mało wojsk: ${live.get(r.id).name} – ${LABEL[u]}.`); }
 				updates.push([input, r.send[u]]);
 			}
 		}
@@ -839,7 +809,7 @@
 			const id = input.closest('tr.call-village')?.id.replace('call_village_', '');
 			const u = input.closest('td[data-unit]')?.dataset.unit;
 			if (!(want.get(id)?.[u] > 0)) {
-				if (input.readOnly) { throw Error('Nie można wyzerować pola tylko do odczytu.'); }
+				if (input.readOnly) { fail('Nie można wyzerować pola tylko do odczytu.'); }
 				updates.push([input, 0]);
 			}
 		}
@@ -847,7 +817,7 @@
 		const snap = {};
 		rows.forEach(r => { snap[r.id] = UNITS.map(u => live.get(r.id).counts[u]); });
 		const done = confirmPrev && state.pending ? [...state.done, state.pending.batch] : state.done;
-		saveState({ ...state, done, pending: { batch: index, at: Date.now(), snap } });
+		try { saveState({ ...state, done, pending: { batch: index, at: Date.now(), snap } }); } catch (e) { fail(e.message); }
 		for (const [input, n] of updates) {
 			if (Number(input.value) === n && String(input.value).trim() !== '') { continue; }
 			input.value = String(n);
@@ -971,7 +941,7 @@
 				const pct = ev.planned ? Math.round(100 * ev.dropped / ev.planned) : 0;
 				box.append(el('p', `Partia ${i + 1} (${batchName(p.batches[i])}) była wpisana. Czy ją wysłałeś?`, { class: 'po-warn' }));
 				box.append(el('p', ev.seen
-					? `Od wpisu w tych wioskach ubyło ${fmt(ev.dropped)} z ${fmt(ev.planned)} wpisanych jednostek (${pct}%)${ev.seen < ev.total ? `; nie widać ${ev.total - ev.seen} wiosek` : ''}. Rekrutacja i powroty mogą zaniżać ten wynik – w razie wątpliwości sprawdź Przegląd → Rozkazy.`
+					? `Od wpisu w tych wioskach ubyło ${fmt(ev.dropped)} z ${fmt(ev.planned)} wpisanych jednostek (${pct}%)${ev.seen < ev.total ? `; nie widać: ${vil(ev.total - ev.seen)}` : ''}. Rekrutacja i powroty mogą zaniżać ten wynik – w razie wątpliwości sprawdź Przegląd → Rozkazy.`
 					: 'Wiosek z tej partii nie ma na stronie – sprawdź wysłanie w Przegląd → Rozkazy.', { class: 'po-note' }));
 				if (next >= 0) {
 					button(btns, `Wysłana – wpisz partię ${next + 1}`, () => fillBatch(next, true), 'po-main');
@@ -979,7 +949,6 @@
 				button(btns, next >= 0 ? 'Wysłana – tylko potwierdź' : 'Wysłana – potwierdź', () => { confirmSent(); render(); msg('Potwierdzono wysłanie partii.'); }, next >= 0 ? '' : 'po-main');
 				button(btns, 'Nie wysłana – wpisz ponownie', () => { resetPending(true); fillBatch(i); });
 			}
-			addAllLabel(btns);
 			box.append(btns);
 			return;
 		}
@@ -999,7 +968,6 @@
 			pick.addEventListener('change', () => { batchView = Number(pick.value); render(); });
 			const l = el('label', 'Partia: ', { class: 'po-field' }); l.append(pick); box.append(l);
 		}
-		addAllLabel(btns);
 		button(btns, `Wpisz partię ${batchView + 1}`, () => fillBatch(batchView), 'po-main');
 		button(btns, 'Lista do skopiowania', () => {
 			const t = el('textarea', null, { readonly: '', rows: '8' });
@@ -1013,9 +981,7 @@
 		});
 		if (state.done.length) { button(btns, 'Cofnij ostatnie potwierdzenie', undoLast); }
 		box.append(btns);
-		box.append(el('p', (autoAll.checked
-			? 'Kolejność: 1) „Wpisz partię” (zaznacza też „Wybierz wszystkie”), 2) przycisk gry „Wysyłanie wsparcia”.'
-			: 'Kolejność: 1) „Wybierz wszystkie” (All), 2) „Wpisz partię”, 3) przycisk gry „Wysyłanie wsparcia”.') +
+		box.append(el('p', 'Kolejność: 1) „Wpisz partię” (zaznacza też „Wybierz wszystkie”), 2) przycisk gry „Wysyłanie wsparcia”.' +
 			' Pozostałe aktywne pola są zerowane, także jednostki ofensywne, rycerz i szlachta.', { class: 'po-note' }));
 		const det = el('details');
 		det.append(el('summary', `Rozkład partii (${vil(b.rows.length)})`));
@@ -1043,16 +1009,6 @@
 		box.append(det);
 	}
 
-	// Etykieta połączona z natywnym polem „Wybierz wszystkie”: kliknięcie w nią to kliknięcie gracza
-	// w pole gry (zachowanie HTML <label for>), skrypt sam niczego nie zaznacza.
-	function addAllLabel(parent) {
-		if (autoAll.checked) { return; } // skrypt zaznacza „Wybierz wszystkie” sam przy wpisie
-		const all = allBox();
-		if (!all || !all.id) { return; }
-		const l = el('label', all.checked ? '☑ Wybierz wszystkie (zaznaczone)' : '☐ Wybierz wszystkie (All)', { for: all.id, class: 'btn' });
-		parent.append(l);
-	}
-	allBox()?.addEventListener('change', () => { if (state) { render(); } });
 
 	function undoLast() {
 		ask('Cofnąć ostatnie potwierdzenie? Użyj tego tylko, jeśli partia NIE została wysłana.', [
