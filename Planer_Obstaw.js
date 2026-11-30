@@ -150,6 +150,36 @@
 		}
 	}
 
+	// Partia, która dałaby mniej niż 5% deffa planu (np. 39 mieczy z 2 wiosek), to osobna runda
+	// wysyłania dla garstki wojsk. Jej deff przejmują pozostałe jednostki – tylko gdy da się go
+	// zastąpić dokładnie; partie nadal idą osobno według prędkości.
+	const SMALL_GROUP = 0.05;
+	function dropSmallGroups(target, w, sumCap) {
+		const deffOfUnits = units => units.reduce((a, u) => a + target[u] * (w[u] || 0), 0);
+		for (let pass = 0; pass < SPEED_GROUPS.length; pass++) {
+			const total = deffOfUnits(DEF);
+			const small = SPEED_GROUPS.map(g => g.filter(u => DEF.includes(u)))
+				.map(g => ({ g, d: deffOfUnits(g) }))
+				.filter(x => x.d > 0 && x.d < total * SMALL_GROUP)
+				.sort((a, b) => a.d - b.d)[0];
+			if (!small) { return; }
+			const others = DEF.filter(u => !small.g.includes(u) && w[u] > 0 && target[u] > 0);
+			const spare = others.map(u => (sumCap(u) - target[u]) * w[u]);
+			if (spare.reduce((a, b) => a + b, 0) < small.d) { return; }
+			const next = { ...target };
+			small.g.forEach(u => { next[u] = 0; });
+			let rest = small.d;
+			const add = apportion(small.d, spare);
+			others.forEach((u, i) => { const n = Math.min(sumCap(u) - next[u], Math.floor(add[i] / w[u])); next[u] += n; rest -= n * w[u]; });
+			for (const u of [...others].sort((a, b) => w[a] - w[b])) {
+				const n = Math.min(sumCap(u) - next[u], Math.floor(rest / w[u]));
+				if (n > 0) { next[u] += n; rest -= n * w[u]; }
+			}
+			if (rest !== 0) { return; } // nie da się dokładnie – zostaje jak było
+			Object.assign(target, next);
+		}
+	}
+
 	const STRATEGY = {
 		equal: (a, b) => b.capacity - a.capacity,
 		most: (a, b) => b.capacity - a.capacity,
@@ -234,6 +264,7 @@
 				if (!donor) { continue; }
 				target[donor] -= w[u] - rest; target[u] += 1; rest = 0;
 			}
+			if (o.split) { dropSmallGroups(target, w, sumCap); }
 		}
 
 		// Rozdział: najpierw jednostki najrzadsze (najbardziej ograniczone), potem reszta.
