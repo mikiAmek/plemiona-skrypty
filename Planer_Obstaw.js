@@ -526,7 +526,7 @@
 		return wrap;
 	}
 	// Wartości domyślne (także dla „Przywróć domyślne”)
-	const DEFAULTS = { mode: 'deff', deff: 6000, packs: 30, spy: 100, limit: 500, minSend: 100, maxPct: 100, strategy: 'equal', balance: 'time', after: '', before: '' };
+	const DEFAULTS = { mode: 'deff', deff: 6000, packs: 30, spy: 100, limit: 500, minSend: 100, maxPct: 100, strategy: 'equal', after: '', before: '' };
 	const DEFAULT_PACK = { spear: 100, sword: 100, archer: 0, heavy: 0, spy: 0 };
 
 	// Na wierzchu
@@ -548,8 +548,6 @@
 	field('maxPct', 'Maks. % wojsk z wioski', 'number', DEFAULTS.maxPct, null, gVil, '100 = może oddać wszystko ponad „Zostaw w wiosce”.');
 	field('strategy', 'Które wioski', 'select', DEFAULTS.strategy, [['equal', 'Najwięcej wojsk'], ['near', 'Najbliższe'], ['far', 'Najdalsze'], ['fast', 'Najszybsze'], ['least', 'Najmniej wojsk']], gVil,
 		'Kolejność wyboru, gdy wiosek jest więcej niż limit.');
-	field('balance', 'Rozkład strat', 'select', DEFAULTS.balance, [['time', 'Koszt rekrutacji'], ['deff', 'Równy deff']], gVil,
-		'Koszt rekrutacji: miecz i łuk liczą się drożej niż pika, CK obciąża stajnię, nie koszary.');
 	const gTime = section('Czas dotarcia', 'Opcjonalnie. Puste pola = bez ograniczeń. Czas serwera.');
 	field('after', 'Najwcześniej', 'datetime-local', '', null, gTime);
 	field('before', 'Najpóźniej', 'datetime-local', '', null, gTime);
@@ -635,7 +633,7 @@
 	}
 
 	// ---------- Ustawienia: zapis/odczyt ----------
-	const FIELD_KEYS = ['mode', 'packs', 'deff', 'spy', 'limit', 'minSend', 'maxPct', 'strategy', 'balance'];
+	const FIELD_KEYS = ['mode', 'packs', 'deff', 'spy', 'limit', 'minSend', 'maxPct', 'strategy'];
 	function savePrefs() {
 		const saved = {
 			v: 4,
@@ -690,7 +688,7 @@
 				: 'Wpisz skład paczki: Więcej ustawień → Jednostki → „W paczce”.';
 		} else {
 			const d = Number(fields.deff.value) || 0;
-			modeInfo.textContent = `${fmt(d)} deffa = ${fmt(Math.floor(d / 200))} paczek po 200 (pika, miecz, łuk = 1, CK = 4). Skład z wojsk dostępnych w wioskach.`;
+			modeInfo.textContent = `${fmt(d)} deffa = ${fmt(Math.floor(d / 200))} paczek po 200 (pika, miecz, łuk = 1, CK = 4). Skład z wojsk dostępnych w wioskach; wioski z mieczami i łukami oddają mniej sztuk, bo dłużej je odbudowują.`;
 		}
 	}
 	updateModeInfo();
@@ -726,7 +724,8 @@
 			minSend: integer(fields.minSend, 'min. deffa z wioski'),
 			maxPct: integer(fields.maxPct, 'maks. % wojsk', 100),
 			minAvail: 0,
-			strategy: fields.strategy.value, balance: fields.balance.value,
+			// Podział zawsze wg kosztu rekrutacji: miecz/łuk drożej niż pika, CK w stajni
+			strategy: fields.strategy.value, balance: 'time',
 			split: split.checked, fillShort: fillShort.checked,
 			weights: { ...WEIGHT }, pack: zeros(), reserve: zeros(), enabled: {}
 		};
