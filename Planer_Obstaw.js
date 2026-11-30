@@ -528,16 +528,19 @@
 	// Wartości domyślne (także dla „Przywróć domyślne”)
 	// Wartości domyślne (także dla „Przywróć domyślne”). Zapis jak w rozkazach plemienia:
 	// „1 paczka = 100 jednostek, CK liczymy jako 4, na każdą paczkę 2 zwiadu”.
-	const DEFAULTS = { packs: 30, packSize: 100, spyPer: 2, limit: 500, minPacks: 1, maxPct: 100, strategy: 'equal', after: '', before: '' };
+	const DEFAULTS = { inputMode: 'packs', packs: 30, packSize: 100, spyPer: 2, deff: 3000, spy: 60, limit: 500, minPacks: 1, maxPct: 100, strategy: 'equal', after: '', before: '' };
 
-	// Na wierzchu – trzy liczby z rozkazu
+	// Na wierzchu – liczby z rozkazu: paczki (liczba × wielkość + zwiad na paczkę) albo wprost jednostki
+	const modeWrap = field('inputMode', 'Podaj jako', 'select', DEFAULTS.inputMode, [['packs', 'Paczki'], ['units', 'Jednostki']]);
 	const packsWrap = field('packs', 'Liczba paczek', 'number', DEFAULTS.packs);
-	field('packSize', 'Paczka (jednostek)', 'number', DEFAULTS.packSize);
-	field('spyPer', 'Zwiadu na paczkę', 'number', DEFAULTS.spyPer);
-	const maxBtn = el('button', 'Maks.', { type: 'button', class: 'btn', title: 'Wpisz, ile paczek mogą oddać wioski na stronie' });
-	const packsRow = el('div', null, { class: 'po-row' });
-	fields.packs.replaceWith(packsRow);
-	packsRow.append(fields.packs, maxBtn);
+	const sizeWrap = field('packSize', 'Paczka (jednostek)', 'number', DEFAULTS.packSize);
+	const spyPerWrap = field('spyPer', 'Zwiadu na paczkę', 'number', DEFAULTS.spyPer);
+	const deffWrap = field('deff', 'Jednostek deffa', 'number', DEFAULTS.deff);
+	const spyWrap = field('spy', 'Zwiadowcy', 'number', DEFAULTS.spy);
+	const maxBtn = el('button', 'Maks.', { type: 'button', class: 'btn', title: 'Wpisz tyle, ile mogą oddać wioski na stronie' });
+	const rowFor = key => { const r = el('div', null, { class: 'po-row' }); fields[key].replaceWith(r); r.append(fields[key]); return r; };
+	const packsRow = rowFor('packs'), deffRow = rowFor('deff');
+	packsRow.append(maxBtn);
 
 	// Więcej ustawień
 	const gVil = section('Wioski');
@@ -625,7 +628,7 @@
 	}
 
 	// ---------- Ustawienia: zapis/odczyt ----------
-	const FIELD_KEYS = ['packs', 'packSize', 'spyPer', 'limit', 'minPacks', 'maxPct', 'strategy'];
+	const FIELD_KEYS = ['inputMode', 'packs', 'packSize', 'spyPer', 'deff', 'spy', 'limit', 'minPacks', 'maxPct', 'strategy'];
 	function savePrefs() {
 		const saved = {
 			v: 6,
@@ -646,7 +649,7 @@
 			f.packSize = String(size);
 			if (deff > 0) { f.packs = String(Math.round(deff / size)); }
 			if (Number(f.minSend) >= 0 && f.minSend !== '' && f.minSend != null) { f.minPacks = String(Math.round(Number(f.minSend) / size)); }
-			delete f.spy;
+			delete f.spy; delete f.deff;
 		}
 		for (const k of FIELD_KEYS) { if (f[k] != null && f[k] !== '' && [...(fields[k].options || [{ value: f[k] }])].some(o => o.value === String(f[k]))) { fields[k].value = String(f[k]); } }
 		if (typeof s.split === 'boolean') { split.checked = s.split; }
@@ -661,9 +664,20 @@
 	})();
 
 	function updateModeInfo() {
-		const n = Number(fields.packs.value) || 0, size = Number(fields.packSize.value) || 0, spy = Number(fields.spyPer.value) || 0;
-		modeInfo.textContent = `${fmt(n)} paczek × ${fmt(size)} = ${fmt(n * size)} jednostek deffa (CK liczy się jako ${uf.heavy ? uf.heavy.wt.value : 4})` +
-			(spy ? ` + ${fmt(n * spy)} zwiadu` : '') + '. Skład z wojsk dostępnych w wioskach.';
+		const packs = fields.inputMode.value !== 'units';
+		packsWrap.hidden = sizeWrap.hidden = spyPerWrap.hidden = !packs;
+		deffWrap.hidden = spyWrap.hidden = packs;
+		const host = packs ? packsRow : deffRow;
+		if (maxBtn.parentElement !== host) { host.append(maxBtn); } // nie przestawiać w trakcie dotknięcia
+		const ck = uf.heavy ? uf.heavy.wt.value : 4;
+		if (packs) {
+			const n = Number(fields.packs.value) || 0, size = Number(fields.packSize.value) || 0, spy = Number(fields.spyPer.value) || 0;
+			modeInfo.textContent = `${fmt(n)} paczek × ${fmt(size)} = ${fmt(n * size)} jednostek deffa (CK liczy się jako ${ck})` +
+				(spy ? ` + ${fmt(n * spy)} zwiadu` : '') + '. Skład z wojsk dostępnych w wioskach.';
+		} else {
+			const d = Number(fields.deff.value) || 0, spy = Number(fields.spy.value) || 0;
+			modeInfo.textContent = `${fmt(d)} jednostek deffa (CK liczy się jako ${ck})` + (spy ? ` + ${fmt(spy)} zwiadu` : '') + '. Skład z wojsk dostępnych w wioskach.';
+		}
 	}
 	updateModeInfo();
 
@@ -690,6 +704,7 @@
 		const o = {
 			now: t, after, before,
 			mode: 'deff',
+			inputMode: fields.inputMode.value === 'units' ? 'units' : 'packs',
 			packs: integer(fields.packs, 'liczba paczek', 100000),
 			packSize: integer(fields.packSize, 'paczka (jednostek)', 100000),
 			spyPer: integer(fields.spyPer, 'zwiadu na paczkę', 10000),
@@ -710,10 +725,15 @@
 		if (!o.limit) { throw Error('Maks. wiosek musi być większe od 0.'); }
 		if (!o.maxPct) { throw Error('Maks. % wojsk musi być większe od 0.'); }
 		if (!o.packSize) { throw Error('Paczka musi mieć więcej niż 0 jednostek.'); }
-		o.deff = o.packs * o.packSize;
-		o.spy = o.packs * o.spyPer;
+		if (o.inputMode === 'units') {
+			o.deff = integer(fields.deff, 'jednostek deffa');
+			o.spy = integer(fields.spy, 'zwiadowcy');
+		} else {
+			o.deff = o.packs * o.packSize;
+			o.spy = o.packs * o.spyPer;
+		}
 		o.minSend = o.minPacks * o.packSize;
-		if (!o.deff) { throw Error('Podaj liczbę paczek.'); }
+		if (!o.deff && !o.spy) { throw Error(o.inputMode === 'units' ? 'Podaj liczbę jednostek deffa.' : 'Podaj liczbę paczek.'); }
 		return o;
 	}
 
@@ -891,7 +911,8 @@
 		const size = o.packSize || 100;
 		const missing = Math.max(0, p.wantDeff - p.deff);
 		const bad = missing > 0 || short.length > 0;
-		output.append(el('p', `Plan: ${fmt(Math.floor(p.deff / size))} z ${fmt(Math.round(p.wantDeff / size))} paczek (${fmt(p.deff)} deffa) • ${UNITS.filter(u => p.totals[u]).map(u => `${LABEL[u]} ${fmt(p.totals[u])}`).join(' • ')}`, { class: bad ? 'po-warn' : 'po-ok' }));
+		const head = o.inputMode === 'units' ? `${fmt(p.deff)} z ${fmt(p.wantDeff)} jednostek deffa` : `${fmt(Math.floor(p.deff / size))} z ${fmt(Math.round(p.wantDeff / size))} paczek (${fmt(p.deff)} deffa)`;
+		output.append(el('p', `Plan: ${head} • ${UNITS.filter(u => p.totals[u]).map(u => `${LABEL[u]} ${fmt(p.totals[u])}`).join(' • ')}`, { class: bad ? 'po-warn' : 'po-ok' }));
 		if (bad) {
 			output.append(el('p', 'Brakuje: ' + [missing ? `${fmt(missing)} deffa` : '', ...short.map(u => `${LABEL[u]} ${fmt(p.shortage[u])}`)].filter(Boolean).join(', ') +
 				'. Wiosek na stronie nie starcza – zmniejsz liczbę paczek („Maks.”) albo limity w „Więcej ustawień”.', { class: 'po-warn' }));
@@ -1102,7 +1123,7 @@
 			const total = model.rows.map(r => deffOf(capsOf(r, o), o.weights)).filter(d => d > 0 && d >= o.minSend)
 				.sort((a, b) => b - a).slice(0, o.limit).reduce((a, b) => a + b, 0);
 			const n = Math.floor(total / o.packSize);
-			fields.packs.value = String(n);
+			if (o.inputMode === 'units') { fields.deff.value = String(total); } else { fields.packs.value = String(n); }
 			updateModeInfo();
 			savePrefs();
 			msg(`Wioski na stronie mogą oddać ${fmt(n)} paczek (${fmt(total)} deffa) – po odjęciu „Zostaw w wiosce” i z limitami wiosek.`);
