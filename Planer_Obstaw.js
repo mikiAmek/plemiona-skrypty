@@ -861,6 +861,9 @@
 		if (diff.length) { throw Error(`Gra zmieniła ${diff.length} pól formularza. NIE WYSYŁAJ – kliknij „Wpisz ponownie”.`); }
 		const sum = batchSum(batch);
 		msg(`Wpisano partię ${index + 1} (${batchName(batch)}): ${vil(rows.length)}, ${UNITS.filter(u => sum[u]).map(u => `${LABEL[u]} ${fmt(sum[u])}`).join(', ')}. Sprawdź i wyślij przyciskiem gry „Wysyłanie wsparcia”.`);
+		// Przewinięcie do formularza gry (tam jest „Wysyłanie wsparcia”) – tylko przewinięcie strony,
+		// bez ustawiania fokusu na przycisku i bez klikania.
+		try { model.form.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) { /* stare przeglądarki */ }
 		// Kontrola po chwili: gdyby gra asynchronicznie nadpisała pola
 		setTimeout(() => { if (filledHere && askBox.hidden && state?.pending && formDiff(batch).length) { msg('Gra zmieniła formularz po wpisaniu. NIE WYSYŁAJ – kliknij „Wpisz ponownie”.', true); } }, 400);
 	}
