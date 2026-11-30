@@ -618,9 +618,8 @@
 		return box;
 	};
 	const split = check('Osobne partie według prędkości', true, 'Piki + łuki, miecze, CK i zwiad idą osobno, każda partia w swoim tempie. Wyłączone: jeden rozkaz w tempie najwolniejszej jednostki.');
-	// Opcja (domyślnie wyłączona): „Wpisz partię” sam zaznacza natywne „Wybierz wszystkie”.
-	// Klika tylko pole wyboru wiosek, nigdy przycisku wysyłania.
-	const autoAll = check('Wpisując partię, zaznacz też „Wybierz wszystkie”', false, 'Jedno kliknięcie mniej na partię. Wysyłasz nadal sam przyciskiem gry.');
+	// „Wpisz partię” sam zaznacza natywne „Wybierz wszystkie” (pole wyboru wiosek, nigdy przycisk wysyłania).
+	const autoAll = { checked: true };
 	settingsBox.append(checks);
 	settingsBox.append(el('div', 'Strona', { class: 'po-sec' }));
 	settingsBox.append(el('p', 'Plan obejmuje tylko wioski widoczne na tej stronie. Ustaw 1000 wiosek na stronę; przy większej liczbie wybierz w grze grupę.', { class: 'po-hint' }));
@@ -677,7 +676,6 @@
 		}
 		for (const k of FIELD_KEYS) { if (f[k] != null && f[k] !== '' && [...(fields[k].options || [{ value: f[k] }])].some(o => o.value === String(f[k]))) { fields[k].value = String(f[k]); } }
 		if (typeof s.split === 'boolean') { split.checked = s.split; }
-		autoAll.checked = !!s.autoAll;
 		for (const u of model.units) {
 			const v = s.units?.[u];
 			if (!v) { continue; }
@@ -1045,6 +1043,7 @@
 	// Etykieta połączona z natywnym polem „Wybierz wszystkie”: kliknięcie w nią to kliknięcie gracza
 	// w pole gry (zachowanie HTML <label for>), skrypt sam niczego nie zaznacza.
 	function addAllLabel(parent) {
+		if (autoAll.checked) { return; } // skrypt zaznacza „Wybierz wszystkie” sam przy wpisie
 		const all = allBox();
 		if (!all || !all.id) { return; }
 		const l = el('label', all.checked ? '☑ Wybierz wszystkie (zaznaczone)' : '☐ Wybierz wszystkie (All)', { for: all.id, class: 'btn' });
@@ -1128,7 +1127,7 @@
 	button(actions, 'Zamknij', () => panel.remove());
 	button(sizeRow, 'Przywróć domyślne', () => {
 		for (const [k, v] of Object.entries(DEFAULTS)) { fields[k].value = String(v); }
-		split.checked = true; autoAll.checked = false;
+		split.checked = true;
 		for (const u of model.units) {
 			uf[u].en.checked = true; uf[u].wt.value = WEIGHT[u]; uf[u].re.value = 0;
 		}
@@ -1158,9 +1157,35 @@
 	});
 
 	// Drugie kliknięcie skrótu: wpis kolejnej partii (gdy nic nie czeka na potwierdzenie).
+	// Po przeładowaniu: jeśli z wiosek partii ubyło ≥95% wpisanych wojsk, partia na pewno poszła –
+	// potwierdź ją i od razu wpisz następną (jedno kliknięcie skrótu). Inaczej panel pyta jak dotąd.
+	const SENT_PROOF = 0.95;
+	function autoAdvance() {
+		if (!state?.pending || filledHere) { return false; }
+		const ev = evidence();
+		if (!ev.planned || ev.seen < ev.total || ev.dropped < ev.planned * SENT_PROOF) { return false; }
+		const i = state.pending.batch;
+		const next = state.plan.batches.findIndex((_, j) => j !== i && !state.done.includes(j));
+		if (next < 0) {
+			confirmSent();
+			render();
+			msg(`Partia ${i + 1} wysłana (ubyło ${Math.round(100 * ev.dropped / ev.planned)}% wojsk). Plan zakończony.`);
+			return true;
+		}
+		try {
+			fillBatch(next, true);
+			msg(`Partia ${i + 1} wysłana (ubyło ${Math.round(100 * ev.dropped / ev.planned)}% wojsk). ` + status.textContent);
+		} catch (e) {
+			render();
+			msg(`Partia ${i + 1} wygląda na wysłaną, ale nie wpisałem następnej: ${e.message}`, true);
+		}
+		return true;
+	}
+
 	panel.poShortcut = () => {
 		try {
 			if (!state) { msg('Ustaw parametry i opracuj plan.'); return; }
+			if (autoAdvance()) { return; }
 			if (state.pending) {
 				msg(filledHere ? 'Partia jest wpisana – wyślij ją przyciskiem gry.' : 'Najpierw potwierdź, czy poprzednia partia została wysłana.', !filledHere);
 				return;
@@ -1181,4 +1206,5 @@
 	render();
 	if (state) { msg(state.pending ? 'Przywrócono plan. Potwierdź, czy wpisana partia została wysłana.' : 'Przywrócono plan. Możesz wpisać kolejną partię.'); }
 	model.form.before(panel);
+	autoAdvance();
 })();
