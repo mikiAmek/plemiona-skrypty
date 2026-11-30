@@ -19,9 +19,8 @@
 	// Koszary: piki, miecze, łuki. Stajnia: CK, zwiad. Budynki rekrutują równolegle.
 	const BUILD = { spear: 1020, sword: 1500, archer: 1800, heavy: 3600, spy: 900 };
 	const BUILDING = { spear: 'b', sword: 'b', archer: 'b', heavy: 's', spy: 's' };
-	// Partie wg prędkości. Zwiad (najszybszy) dołącza do partii, w której wioska już coś wysyła,
-	// więc nie tworzy osobnych rozkazów; osobno idzie tylko z wiosek bez deffa w planie.
-	const SPEED_GROUPS = [['spear', 'archer'], ['sword'], ['heavy']];
+	// Partie wg prędkości; zwiad idzie osobno.
+	const SPEED_GROUPS = [['spear', 'archer'], ['sword'], ['heavy'], ['spy']];
 
 	const zeros = () => ({ spear: 0, sword: 0, archer: 0, heavy: 0, spy: 0 });
 	const deffOf = (s, w) => DEF.reduce((a, u) => a + (s[u] || 0) * (w[u] || 0), 0);
@@ -275,12 +274,13 @@
 		for (const u of order) { spread(chosen, u, target[u], cost); }
 		rebalance(chosen, cost);
 
-		// Zwiad: najpierw z wybranych wiosek, brak – z pozostałych (najwięcej zwiadu).
+			// Zwiad (osobna partia): z jak najmniejszej liczby wiosek – najpierw tych z największym zwiadem.
 		if (wantSpy > 0) {
-			let got = spread(chosen, 'spy', wantSpy, cost);
-			if (got < wantSpy) {
-				const others = all.filter(v => !chosen.includes(v) && v.cap.spy > 0).sort((a, b) => b.cap.spy - a.cap.spy);
-				got += spread(others, 'spy', wantSpy - got, cost);
+			let got = 0;
+			for (const v of all.filter(x => x.cap.spy > 0).sort((a, b) => b.cap.spy - a.cap.spy)) {
+				if (got >= wantSpy) { break; }
+				const n = Math.min(v.cap.spy, wantSpy - got);
+				v.send.spy += n; got += n;
 			}
 			shortage.spy = wantSpy - got;
 		}
@@ -288,24 +288,16 @@
 		const selected = all.filter(v => UNITS.some(u => v.send[u] > 0));
 		const totals = zeros();
 		selected.forEach(v => UNITS.forEach(u => { totals[u] += v.send[u]; }));
-		const groups = o.split ? SPEED_GROUPS : [DEF];
+		const groups = o.split ? SPEED_GROUPS : [UNITS];
 		const batches = groups.map(keys => ({ units: keys.slice(), rows: [] }));
 		for (const v of selected) {
-			let host = -1;
 			groups.forEach((keys, gi) => {
+				if (!keys.some(u => v.send[u] > 0)) { return; }
 				const send = zeros();
 				keys.forEach(u => { send[u] = v.send[u]; });
-				if (keys.some(u => send[u] > 0)) {
-					if (host < 0) { host = gi; send.spy = v.send.spy; }
-					batches[gi].rows.push({ id: v.id, send });
-				}
+				batches[gi].rows.push({ id: v.id, send });
 			});
-			if (host < 0 && v.send.spy > 0) {
-				const last = batches[batches.length - 1];
-				last.rows.push({ id: v.id, send: { ...zeros(), spy: v.send.spy } });
-			}
 		}
-		batches.forEach(b => { if (b.rows.some(r => r.send.spy > 0) && !b.units.includes('spy')) { b.units.push('spy'); } });
 		for (let i = batches.length - 1; i >= 0; i--) { if (!batches[i].rows.length) { batches.splice(i, 1); } }
 		const deff = deffOf(totals, w);
 		return {
@@ -619,7 +611,7 @@
 		checks.append(wrap);
 		return box;
 	};
-	const split = check('Osobne partie według prędkości', true, 'Piki + łuki, miecze i CK idą osobno, każda w swoim tempie. Zwiad dołącza do rozkazu. Wyłączone: jeden rozkaz w tempie najwolniejszej jednostki.');
+	const split = check('Osobne partie według prędkości', true, 'Piki + łuki, miecze, CK i zwiad idą osobno, każda partia w swoim tempie. Wyłączone: jeden rozkaz w tempie najwolniejszej jednostki.');
 	const beta = String(gd.world) === 'zz1' && /(^|\.)beta\.tribalwars\.net$/i.test(location.hostname);
 	const autoAll = el('input', null, { type: 'checkbox' });
 	if (beta) {
