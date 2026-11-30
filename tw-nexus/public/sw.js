@@ -1,5 +1,5 @@
 // TW Nexus: only static, same-origin shell. Never intercept API or external requests.
-const CACHE='tw-nexus-v4.38.3';
+const CACHE='tw-nexus-v4.39';
 const SHELL=['/index.html','/cloud-config.js','/manifest.webmanifest','/icons/icon-192.png','/icons/icon-512.png','/icons/icon-maskable-512.png'];
 self.addEventListener('install',event=>event.waitUntil((async()=>{const cache=await caches.open(CACHE);const request=url=>new Request(url,{cache:'reload',credentials:'omit',redirect:'error'});const index=await fetch(request('/'));if(!index.ok||index.redirected)throw Error('Nie można pobrać powłoki TW Nexus');await cache.put('/index.html',index);await cache.addAll(SHELL.filter(url=>url!=='/index.html').map(request));})()));
 self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const key of await caches.keys())if(key.startsWith('tw-nexus-v')&&key!==CACHE)await caches.delete(key);await self.clients.claim();})()));

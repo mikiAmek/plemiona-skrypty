@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TW Nexus V4.38.3</title>
+<title>TW Nexus V4.39</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#4a2c14">
 <link rel="apple-touch-icon" href="/icons/icon-192.png">
@@ -64,7 +64,7 @@ details summary{cursor:pointer;font-weight:700;margin:10px 0}#v-wioski input[typ
 </head>
 <body>
 <header>
-  <h1>TW Nexus <span style="font-size:.65em;white-space:nowrap;color:#f3e2bd">V4.38.3</span></h1>
+  <h1>TW Nexus <span style="font-size:.65em;white-space:nowrap;color:#f3e2bd">V4.39</span></h1>
   <p>Twoje wioski, cele i gotowe wysyłki z wypełnionym wojskiem</p>
   <div class="row" style="padding:6px"><label>Profil konta <select id="profileSelect"></select></label><button id="profileNew" class="sec">Nowy profil / zastępstwo</button></div><p id="profileInfo" class="hint"></p><p class="hint"><a href="#ustawienia" id="cloudHeader">Chmura: tryb lokalny</a></p>
   <nav>
@@ -169,6 +169,7 @@ details summary{cursor:pointer;font-weight:700;margin:10px 0}#v-wioski input[typ
   <div class="card">
     <h2>Prędkości (minuty na pole)</h2>
     <div class="row" id="sSpeeds"></div>
+    <p class="hint" id="sSpeedSrc"></p>
     <p class="hint">Świat 235: prędkość gry 1,25 × prędkość jednostek 0,8 = mnożnik 1, więc obowiązują podstawowe czasy jednostek. Zasięg szlachcica 70 pól, bonus nocny 23:00–8:00.</p>
   </div>
   <div class="card"><button id="reset" class="del">Wyczyść wszystkie dane</button></div>
@@ -210,10 +211,7 @@ const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',
 const co=s=>{const m=String(s).match(/(\d{1,3})\s*\|\s*(\d{1,3})/);return m?{x:+m[1],y:+m[2]}:null};
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 const p2=n=>String(n).padStart(2,'0');
-const night=d=>{const h=d.getHours();return h>=23||h<8};
 const hms=s=>{s=Math.round(s);const neg=s<0;s=Math.abs(s);return (neg?'-':'')+Math.floor(s/3600)+':'+p2(Math.floor(s%3600/60))+':'+p2(s%60)};
-const clock=d=>p2(d.getHours())+':'+p2(d.getMinutes())+':'+p2(d.getSeconds());
-const day=d=>p2(d.getDate())+'.'+p2(d.getMonth()+1);
 const comp=o=>SHOW.filter(k=>o[k]>0).map(k=>o[k]+' '+PL[k]).join(', ');
 
 /* plan: przydział wiosek, podział wojska, offy czyszczące, czasy */
@@ -223,14 +221,15 @@ function inAvail(ms){const a=S.settings.avail||{};if(!a.on||!a.from||!a.to)retur
 function winOk(s,e){for(let x=s;x<e;x+=60000)if(inAvail(x))return true;return inAvail(e)}
 const offComp=v=>{const o={};OFF.forEach(k=>{if(v.u[k])o[k]=v.u[k]});return o};
 const travMs=(v,t,o)=>{const sp=S.settings.speed;const slow=Math.max(...Object.keys(o).filter(k=>o[k]>0).map(k=>sp[k]||0),0);return Math.round(dist(v,t)*slow*60)*1000};
-let SH=0;const arrOf=t=>new Date(new Date(t.arr).getTime()+SH);
+let SH=0;const arrCache=new Map();const arrMs=s=>{if(arrCache.has(s))return arrCache.get(s);const v=parseLocal(s)||new Date(s).getTime();if(arrCache.size>5000)arrCache.clear();arrCache.set(s,v);return v;};const arrOf=t=>new Date(arrMs(t.arr)+SH); // czas wejścia celu zawsze w strefie Warszawy
 const nobOk=(v,t)=>{const a=arrOf(t).getTime()-travMs(v,t,{snob:1});return winOk(a,a+winMs())};
 const clrOk=(v,t,i,n)=>{const T=arrOf(t).getTime(),W=winMs(),tr=travMs(v,t,offComp(v));return W?winOk(T-W-tr,T-1000-tr):inAvail(T-(n-i)*1000-tr)};
 const atkOk=(v,t)=>{const a=arrOf(t).getTime()-travMs(v,t,offComp(v));return winOk(a,a+winMs())};
 const regenRate=()=>Math.max(0,Number(S.settings.loyaltyRegen??(S.settings.domain==='pl235.plemiona.pl'?1.25:1))||0);
 const loyaltyMargin=span=>Math.ceil(regenRate()*Math.max(0,span)/3600000);
 const loyaltyNeed=span=>100+(S.settings.strictLoyalty===false?0:loyaltyMargin(span));
-let globalOverride=null; const globalAt=ms=>(Number(S.settings.nbGEnd)>ms&&ms>=Number(S.settings.nbGStart||0)?Math.max(0,Number(S.settings.nbG)||0):0); const minDrop=v=>20+(globalOverride??globalAt(Date.now()))+(v.nb||0);
+let globalOverride=null; const globalAt=ms=>(Number(S.settings.nbGEnd)>ms&&ms>=Number(S.settings.nbGStart||0)?Math.max(0,Number(S.settings.nbG)||0):0); const baseDrop=()=>{const w=offWorld();return Number(w?.drop)>0?Number(w.drop):20;}; const minDrop=(v,at=Date.now())=>baseDrop()+(globalOverride??globalAt(at))+(v.nb||0); // at = czas wejścia szlachcica
+const maxNobDist=()=>{const w=offWorld();return Number(w?.maxDist)>0?Number(w.maxDist):70;};
 const OFFPOP={axe:1,light:4,marcher:5,ram:5,catapult:8};
 const offPop=v=>Object.keys(OFFPOP).reduce((s,k)=>s+(v.u[k]||0)*OFFPOP[k],0);
 const defPop=v=>(v.u.spear||0)+(v.u.sword||0)+(v.u.archer||0)+(v.u.heavy||0)*6;
@@ -246,25 +245,26 @@ function plan(sh){SH=sh||0;
   function escort(pool){
     const o={snob:1};
     const take=(k,n)=>{n=Math.min(pool[k]||0,Math.max(0,n));if(n){o[k]=(o[k]||0)+n;pool[k]-=n}return n};
-    take('axe',20);take('light',20);
+    const E=S.settings.esc||{},ea=Math.max(0,Number(E.axe??20)),el=Math.max(0,Number(E.light??20)),gi=ea*power.axe,gc=el*power.light; // eskorta z ustawień
+    take('axe',ea);take('light',el);
     const sum=ks=>ks.reduce((a,k)=>a+(o[k]||0)*power[k],0);
     const fill=(ks,goal)=>{for(const k of ks){const missing=goal-sum(ks);if(missing<=0)break;take(k,Math.ceil(missing/power[k]))}};
-    fill(['axe','sword','spear','catapult'],800);
-    fill(['light','heavy'],2600);
-    fill(['axe','light','heavy','marcher','sword','spear','archer','catapult'],3400);
-    if(sum(escortKeys)<3400)return null;
+    fill(['axe','sword','spear','catapult'],gi);
+    fill(['light','heavy'],gc);
+    fill(['axe','light','heavy','marcher','sword','spear','archer','catapult'],gi+gc);
+    if(sum(escortKeys)<gi+gc)return null;
     return o;
   }
-  function escorts(v,need=100){const pool={};for(const k of escortKeys)pool[k]=Math.max(0,(v.u[k]||0)-((reserved[v.id]||{})[k]||0));const out=[];for(let i=0;i<Math.min(left[v.id],Math.ceil(need/minDrop(v)));i++){const o=escort(pool);if(!o)break;out.push(o)}return out}
+  function escorts(v,need=100,at=Date.now()){const pool={};for(const k of escortKeys)pool[k]=Math.max(0,(v.u[k]||0)-((reserved[v.id]||{})[k]||0));const out=[];for(let i=0;i<Math.min(left[v.id],Math.ceil(need/minDrop(v,at)));i++){const o=escort(pool);if(!o)break;out.push(o)}return out}
   // Barbarzyńcy: minimalna liczba szlachciców, preferowany dokładny spadek 100.
   const barbRows=[];
   for(const t of S.targets.filter(t=>t.type==='barb')){
-    const need=t.exp?Number(t.loyaltyNeed||100):100;const candidates=S.villages.filter(v=>dist(v,t)<=70&&(t.exp?Math.round(travMs(v,t,{snob:1})/1000/(t.expFactor||1))*1000<=t.maxH*3600000:nobOk(v,t))).map(v=>{const es=escorts(v,need);return {v,es,cap:es.length}}).filter(c=>c.cap>0).sort((a,b)=>dist(a.v,t)-dist(b.v,t));
+    const need=t.exp?Number(t.loyaltyNeed||100):100;const TA=arrOf(t).getTime();const candidates=S.villages.filter(v=>dist(v,t)<=maxNobDist()&&(t.exp?Math.round(travMs(v,t,{snob:1})/1000/(t.expFactor||1))*1000<=t.maxH*3600000:nobOk(v,t))).map(v=>{const es=escorts(v,need,TA);return {v,es,cap:es.length}}).filter(c=>c.cap>0).sort((a,b)=>dist(a.v,t)-dist(b.v,t));
     const dp=new Map([[0,{parts:[],n:0,cost:0}]]);
-    for(const {v,cap,es} of candidates){const prev=[...dp];for(const [lo,p] of prev){if(lo>=need)continue;for(let k=1;k<=Math.min(cap,Math.ceil((need-lo)/minDrop(v)));k++){const l=lo+k*minDrop(v),q={parts:[...p.parts,{v,k,es}],n:p.n+k,cost:p.cost+k*dist(v,t)};const old=dp.get(l);if(!old||q.n<old.n||(q.n===old.n&&(q.cost<old.cost||(q.cost===old.cost&&q.parts.length<old.parts.length))))dp.set(l,q)}}}
+    for(const {v,cap,es} of candidates){const prev=[...dp];for(const [lo,p] of prev){if(lo>=need)continue;for(let k=1;k<=Math.min(cap,Math.ceil((need-lo)/minDrop(v,TA)));k++){const l=lo+k*minDrop(v,TA),q={parts:[...p.parts,{v,k,es}],n:p.n+k,cost:p.cost+k*dist(v,t)};const old=dp.get(l);if(!old||q.n<old.n||(q.n===old.n&&(q.cost<old.cost||(q.cost===old.cost&&q.parts.length<old.parts.length))))dp.set(l,q)}}}
     const best=[...dp].filter(([l])=>l>=need).sort((a,b)=>a[1].n-b[1].n||a[1].cost-b[1].cost||a[0]-b[0]||a[1].parts.length-b[1].parts.length)[0];
     if(!best){barbRows.push({kind:'barb',t,src:null});continue}
-    let idx=0;for(const {v,k,es} of best[1].parts){left[v.id]-=k;const res=reserved[v.id]||(reserved[v.id]={});for(let j=0;j<k;j++){const lead=es[j];for(const u of escortKeys)res[u]=(res[u]||0)+(lead[u]||0);const standard=lead.axe===20&&lead.light===20;const r={kind:'barb',t,src:v,k:1,idx:idx++,loy:best[0],lead,w:standard?[]:['Eskorta zastępcza: '+escortKeys.reduce((a,u)=>a+(lead[u]||0)*power[u],0)+' siły bazowej; sprawdź obronę celu']};barbRows.push(r)}}
+    let idx=0;for(const {v,k,es} of best[1].parts){left[v.id]-=k;const res=reserved[v.id]||(reserved[v.id]={});for(let j=0;j<k;j++){const lead=es[j];for(const u of escortKeys)res[u]=(res[u]||0)+(lead[u]||0);const standard=(lead.axe||0)===Math.max(0,Number(S.settings.esc?.axe??20))&&(lead.light||0)===Math.max(0,Number(S.settings.esc?.light??20))&&escortKeys.every(u=>['axe','light'].includes(u)||!lead[u]);const r={kind:'barb',t,src:v,k:1,idx:idx++,loy:best[0],lead,w:standard?[]:['Eskorta zastępcza: '+escortKeys.reduce((a,u)=>a+(lead[u]||0)*power[u],0)+' siły bazowej; sprawdź obronę celu']};barbRows.push(r)}}
   }
   // Pozostały plan korzysta wyłącznie z wojska niezarezerwowanego dla barbarzyńców.
   const originalVillages=S.villages;
@@ -272,16 +272,16 @@ function plan(sh){SH=sh||0;
   const rows=[];const minOff=S.settings.minOff??3000;const atkUsed=new Set();
   const nobSrc=new Set();
   S.targets.filter(t=>t.type!=='barb').sort((a,b)=>(a.type==='snob'?0:1)-(b.type==='snob'?0:1)).forEach(t=>{
-    const T={x:t.x,y:t.y};let src=S.villages.find(v=>v.id==t.src);
+    const T={x:t.x,y:t.y},TA=arrOf(t).getTime();let src=S.villages.find(v=>v.id==t.src);
     if(t.type!=='snob'){if(!src)src=S.villages.filter(v=>!atkUsed.has(v.id)&&isOff(v)&&offPop(v)>=minOff&&atkOk(v,t)).sort((a,b)=>nobSrc.has(a.id)-nobSrc.has(b.id)||offPop(b)-offPop(a)||dist(a,T)-dist(b,T))[0];if(src)atkUsed.add(src.id);rows.push({kind:'off',t,src});return}
     const parts=[];let loy=0;
-    if(src){const k=t.nob>0?t.nob:Math.ceil(100/minDrop(src));if(reserved[src.id]&&left[src.id]<k){rows.push({kind:"nob",t,src:null,k:0,part:0,nparts:1,loy:0});return}parts.push({v:src,k});loy=k*minDrop(src);left[src.id]-=k}
+    if(src){const k=t.nob>0?t.nob:Math.ceil(100/minDrop(src,TA));if(reserved[src.id]&&left[src.id]<k){rows.push({kind:"nob",t,src:null,k:0,part:0,nparts:1,loy:0});return}parts.push({v:src,k});loy=k*minDrop(src,TA);left[src.id]-=k}
     else if(t.nob>0){
-      const v=S.villages.filter(v=>left[v.id]>=t.nob&&dist(v,T)<=70&&nobOk(v,t)).sort((a,b)=>dist(a,T)-dist(b,T))[0];
-      if(v){parts.push({v,k:t.nob});loy=t.nob*minDrop(v);left[v.id]-=t.nob}
+      const v=S.villages.filter(v=>left[v.id]>=t.nob&&dist(v,T)<=maxNobDist()&&nobOk(v,t)).sort((a,b)=>dist(a,T)-dist(b,T))[0];
+      if(v){parts.push({v,k:t.nob});loy=t.nob*minDrop(v,TA);left[v.id]-=t.nob}
     }else{
-      const cand=S.villages.filter(v=>left[v.id]>0&&dist(v,T)<=70&&nobOk(v,t)).sort((a,b)=>minDrop(b)-minDrop(a)||dist(a,T)-dist(b,T));
-      for(const v of cand){if(loy>=100)break;const k=Math.min(left[v.id],Math.ceil((100-loy)/minDrop(v)));parts.push({v,k});loy+=k*minDrop(v);left[v.id]-=k}
+      const cand=S.villages.filter(v=>left[v.id]>0&&dist(v,T)<=maxNobDist()&&nobOk(v,t)).sort((a,b)=>minDrop(b,TA)-minDrop(a,TA)||dist(a,T)-dist(b,T));
+      for(const v of cand){if(loy>=100)break;const k=Math.min(left[v.id],Math.ceil((100-loy)/minDrop(v,TA)));parts.push({v,k});loy+=k*minDrop(v,TA);left[v.id]-=k}
     }
     if(!parts.length){rows.push({kind:'nob',t,src:null,k:0,part:0,nparts:1,loy:0});return}
     parts.forEach(p=>nobSrc.add(p.v.id));
@@ -332,7 +332,7 @@ function plan(sh){SH=sh||0;
     }
     list.concat(clr).forEach(r=>r.w=w);
   });
-  rows.forEach(r=>{if(r.src){timing(r,r.src,r.t,r.lead,arrOf(r.t));r.w=[...(r.w||[])];if(r.kind==='nob'&&r.part===0&&r.loy<100)r.w.push('min. zbicie poparcia tylko '+r.loy+'/100: dodaj szlachciców');if(r.kind==='nob'&&r.d>70)r.w.push('za daleko dla szlachcica: '+r.d.toFixed(1)+' pól (max 70)')}});
+  rows.forEach(r=>{if(r.src){timing(r,r.src,r.t,r.lead,arrOf(r.t));r.w=[...(r.w||[])];if(r.kind==='nob'&&r.part===0&&r.loy<100)r.w.push('min. zbicie poparcia tylko '+r.loy+'/100: dodaj szlachciców');if(r.kind==='nob'&&r.d>maxNobDist())r.w.push('za daleko dla szlachcica: '+r.d.toFixed(1)+' pól (max '+maxNobDist()+')')}});
   offs.forEach(o=>{if(o.src){const T=arrOf(o.t).getTime(),W=winMs();timing(o,o.src,o.t,o.lead,new Date(W?T-W:T-(o.n-o.idx)*1000));if(W){o.arrEnd=new Date(T-1000);o.sendEnd=new Date(o.send.getTime()+W-1000)}o.w=[...(o.w||[])]}});
   S.villages=originalVillages;
   barbRows.forEach(r=>{if(r.src)timing(r,r.src,r.t,r.lead,new Date(arrOf(r.t).getTime()+r.idx*1000))});
@@ -347,6 +347,7 @@ const isDone=r=>r.kind==='barb'?!!(r.t.barbDone||{})[r.idx]:r.kind==='clr'?!!(r.
 
 let draft=null, qView='todo', draftRevision=0;
 function invalidateDraft(){retakeInvalidate();offInvalidate();clearStrategy();draftRevision++;draft=null;if($('expAccept'))$('expAccept').disabled=true;}
+function localDateSec(ms){const p=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(ms).map(x=>[x.type,x.value]));return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}`;}
 function localDate(ms){const p=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(ms).map(x=>[x.type,x.value]));return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;}
 function parseLocal(s){const m=String(s).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);return m?warsaw(+m[1],+m[2],+m[3],+m[4],+m[5],+(m[6]||0)):0;}
 const qrows=()=>S.queue||[];
@@ -409,7 +410,7 @@ function importQueue(text){if(!safeDomain(S.settings.domain))throw Error('Ustaw 
 $('qLoad').onclick=()=>{try{const p=importQueue($('qImport').value);if(commitQueue(p.rows,p.meta)){$('qMessage').textContent='Wczytano '+p.rows.length+' rozkazów. Sprawdź statusy.';$('qImport').value='';}}catch(e){$('qMessage').textContent='Błąd: '+e.message;}};
 $('expAccept').onclick=()=>{if(draft&&safeDomain(S.settings.domain)){if(draft.rows.some(r=>r.end<Date.now())){alert('Niektóre okna już minęły. Wygeneruj plan ponownie.');invalidateDraft();return;}commitQueue(draft.rows,draft.meta);}};
 function manualRows(){if(S.targets.some(t=>acceptedTargets().has(coordKey(t))))throw Error('Cel jest już w zatwierdzonej akcji. Usuń go z nowego planu.');const original=S.villages;let raw;try{S.villages=original.map(v=>({...v,u:freeBatches(v).base}));raw=plan();}finally{S.villages=original;}const out=[];for(const r of raw){if(!r.src||!r.lead)throw Error('Nie wszystkie cele mają przydzielone wojsko.');const start=r.send.getTime(),end=r.sendEnd.getTime();if(!r.ok||end<Date.now()||!Object.values(r.lead).some(n=>n>0))throw Error('Rozkaz poza oknem lub bez wojsk.');const a=qrow(r,start,end,r.arr.getTime(),0,r.kind);out.push(a);for(let i=0;i<(r.fol||0);i++){const lead={...r.folc},tr=travMs(r.src,r.t,lead),st=r.arr.getTime()-tr+(i+1)*10000,en=r.arrEnd.getTime()-tr;if(st>en)throw Error('Za krótkie okno dla karety.');out.push(qrow({...r,lead},st,en,st+tr,0,'nob'));}}
- for(const target of S.targets.filter(t=>t.type==='barb'||t.type==='snob')){const arrivals=out.filter(r=>coordKey(r.t)===coordKey(target)&&r.units.snob);const sum=arrivals.reduce((n,r)=>{const v=S.villages.find(v=>v.id===r.src.id);const g=Math.min(globalAt(r.eta),globalAt(r.etaEnd));r.drop=(20+(v?.nb||0)+g)*(r.units.snob||0);return n+r.drop;},0);if(sum<loyaltyNeed(Math.max(0,...arrivals.map(r=>r.etaEnd))-Math.min(...arrivals.map(r=>r.eta))))throw Error('Za małe minimalne zbicie poparcia w '+coordKey(target)+' po uwzględnieniu czasu dotarcia.');}
+ for(const target of S.targets.filter(t=>t.type==='barb'||t.type==='snob')){const arrivals=out.filter(r=>coordKey(r.t)===coordKey(target)&&r.units.snob);const sum=arrivals.reduce((n,r)=>{const v=S.villages.find(v=>v.id===r.src.id);const g=Math.min(globalAt(r.eta),globalAt(r.etaEnd));r.drop=(baseDrop()+(v?.nb||0)+g)*(r.units.snob||0);return n+r.drop;},0);if(sum<loyaltyNeed(Math.max(0,...arrivals.map(r=>r.etaEnd))-Math.min(...arrivals.map(r=>r.eta))))throw Error('Za małe minimalne zbicie poparcia w '+coordKey(target)+' po uwzględnieniu czasu dotarcia.');}
  for(const r of out){const why=targetSafety(r);if(why)throw Error(why+' '+coordKey(r.t));}const used={};for(const r of out){const u=used[r.src.id]||(used[r.src.id]={});for(const [k,n] of Object.entries(r.units))u[k]=(u[k]||0)+n;}for(const [id,u] of Object.entries(used)){const v=S.villages.find(v=>v.id==id);if(!v||Object.entries(u).some(([k,n])=>n>(freeBatches(v).base[k]||0)))throw Error('Za mało jednostek w '+(v?coordKey(v):id));}return out;}
 function renderSends(){renderQueue();try{const rows=manualRows();$('manualPreview').innerHTML=rows.length?'<p>'+rows.length+' rozkazów do zatwierdzenia. Tryb ręczny – sprawdź czasy, kolejność offów i bonusy; nie optymalizuje jak ekspansja.</p>'+rows.map(r=>'<p>'+fmtServer(r.start)+' · '+coordKey(r.src)+' → '+coordKey(r.t)+' · '+esc(comp(r.units))+'</p>').join(''):'Brak celów.';$('manualAccept').disabled=!rows.length||!!planCollision(rows);}catch(e){$('manualPreview').textContent=e.message;$('manualAccept').disabled=true;}}
 $('manualAccept').onclick=()=>{try{if(safeDomain(S.settings.domain))commitQueue(manualRows(),{type:'Cele ręczne',created:Date.now()})}catch(e){alert(e.message)}};
@@ -431,7 +432,7 @@ function renderAdvice(){
   const P=S.villages.filter(pal),sp=S.settings.speed.snob;
   if(!P.length){$('advice').innerHTML='<p class="hint">Nie znam wiosek z pałacem. Zaznacz je w zakładce Moje wioski.</p>';return}
   const need={};P.forEach(v=>need[v.id]=0);
-  S.targets.filter(t=>t.type==='snob'&&!t.done).forEach(t=>{const n=S.villages.filter(pal).filter(v=>dist(v,t)<=70&&nobOk(v,t)).map(v=>({v,d:dist(v,t)})).sort((a,b)=>a.d-b.d)[0];if(n)need[n.v.id]+=t.nob>0?t.nob:Math.ceil(100/minDrop(n.v))});
+  S.targets.filter(t=>t.type==='snob'&&!t.done).forEach(t=>{const n=S.villages.filter(pal).filter(v=>dist(v,t)<=maxNobDist()&&nobOk(v,t)).map(v=>({v,d:dist(v,t)})).sort((a,b)=>a.d-b.d)[0];if(n)need[n.v.id]+=t.nob>0?t.nob:Math.ceil(100/minDrop(n.v,arrOf(t).getTime()))});
   $('advice').innerHTML='<p class="hint">Każdy cel przypisany do najbliższej wioski z pałacem w zasięgu 70 pól, z której szlachcic wyjdzie w Twoich godzinach wysyłki. „Brakuje” to ilu szlachciców dorekrutować tam albo wysłać z dalszej wioski.</p><div class="scroll"><table><tr><th>Wioska z pałacem</th><th>Ma</th><th>Potrzeba</th><th>Bilans</th></tr>'+P.map(v=>{
     const has=v.u.snob||0,nd=need[v.id],b=has-nd;
     return '<tr><td>'+esc(v.name)+' ('+v.x+'|'+v.y+')</td><td>'+has+'</td><td>'+nd+'</td><td class="'+(b<0?'warn':'')+'">'+(b<0?'brakuje '+(-b):b>0?'wolne '+b:'0')+'</td></tr>'}).join('')+'</table></div>';
@@ -443,7 +444,7 @@ function renderVillages(){roleRender();
 }
 function renderSettings(){
   $('sDomain').value=S.settings.domain;$('sMinOff').value=S.settings.minOff??3000;$('sWin').value=S.settings.win??15;$('aMode').value=(S.settings.avail||{}).on?'hours':'arr';document.querySelectorAll('.ah').forEach(x=>x.style.display=(S.settings.avail||{}).on?'':'none');$('aFrom').value=(S.settings.avail||{}).from||'08:00';$('aTo').value=(S.settings.avail||{}).to||'16:00';$('sOff2').value=S.settings.off2??5000;$('sOff3').value=S.settings.off3??9000;$('sEscAxe').value=S.settings.esc.axe;$('sEscLight').value=S.settings.esc.light;
-  $('sSpeeds').innerHTML=U.filter(k=>k!=='militia').map(k=>'<label>'+PL[k]+'<input class="n" type="number" step="0.1" data-sp="'+k+'" value="'+S.settings.speed[k]+'"></label>').join('');
+  $('sSpeeds').innerHTML=U.filter(k=>k!=='militia').map(k=>'<label>'+PL[k]+'<input class="n" type="number" step="0.1" data-sp="'+k+'" value="'+Math.round(S.settings.speed[k]*1000)/1000+'"></label>').join('');const src=S.settings.speedSource;$('sSpeedSrc').textContent=src?.domain===S.settings.domain?(src.from==='unit_info'?'Źródło: prędkości z gry (get_unit_info), '+fmtServer(src.stamp)+'. Używane we wszystkich zakładkach.':'Źródło: ustawione ręcznie – automatyczne pobieranie z gry wyłączone dla tego świata.'):'Źródło: domyślne prędkości bazowe – pobranie z gry przy najbliższym odświeżeniu danych publicznych.';
 }
 function all(){roleRemember();holdRender();offInvalidate();reconInvalidate();importLinks();invalidateDraft();kOptions=[];$('kResults').innerHTML='';save();renderSends();renderTargets();renderVillages();renderSettings();renderThreats()}
 
@@ -456,7 +457,8 @@ function decodeArchive(buf){const bytes=new Uint8Array(buf);let raw='';for(let i
  if(/Content-Transfer-Encoding:\s*base64/i.test(head))body=atob(body.replace(/\s/g,''));else if(/Content-Transfer-Encoding:\s*quoted-printable/i.test(head))body=body.replace(/=\r?\n/g,'').replace(/=([0-9a-f]{2})/gi,(_,x)=>String.fromCharCode(parseInt(x,16)));
  return new TextDecoder('utf-8').decode(Uint8Array.from(body,c=>c.charCodeAt(0)));}throw Error('Brak części HTML w MHT.');}
 // Game dates are Polish server time, independent of the phone timezone.
-function warsaw(y,m,d,h,mi,se){const base=Date.UTC(y,m-1,d,h,mi,se);let t=base;for(let i=0;i<3;i++){const p=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(t).map(x=>[x.type,x.value]));const local=Date.UTC(+p.year,+p.month-1,+p.day,+p.hour,+p.minute,+p.second);t+=base-local;}return t;}
+function pl235Until(){return pl235Until.v??(pl235Until.v=warsaw(2026,12,8,12,0,0));}
+function warsaw(y,m,d,h,mi,se){const base=Date.UTC(y,m-1,d,h,mi,se);let t=base;const F=warsaw.fmt||(warsaw.fmt=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}));for(let i=0;i<3;i++){const p=Object.fromEntries(F.formatToParts(t).map(x=>[x.type,x.value]));const local=Date.UTC(+p.year,+p.month-1,+p.day,+p.hour,+p.minute,+p.second);t+=base-local;}return t;}
 function snapshot(doc){const d=doc.querySelector('#serverDate')?.textContent.match(/(\d+)\/(\d+)\/(\d+)/),t=doc.querySelector('#serverTime')?.textContent.match(/(\d+):(\d+):(\d+)/);return d&&t?warsaw(+d[3],+d[2],+d[1],+t[1],+t[2],+t[3]):0;}
 function arrival(text,stamp){const tm=text.match(/(\d{1,2}):(\d{2}):(\d{2})/);if(!tm||!stamp)return 0;const p=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(stamp).map(x=>[x.type,x.value]));let y=+p.year,m=+p.month,d=+p.day;const explicit=text.match(/dnia\s+(\d{1,2})\.(\d{1,2})\./i);if(explicit){m=+explicit[2];d=+explicit[1];if(m<+p.month)y++;}else if(/jutro/i.test(text))d++;else if(!/dzisiaj/i.test(text))return 0;return warsaw(y,m,d,+tm[1],+tm[2],+tm[3]);}
 function loadCommands(doc,stamp){if(!stamp)throw Error('Brak daty serwera w rozkazach.');const table=doc.querySelector('#commands_table');const cols=[...table.querySelectorAll('tr:first-child th img')].map(i=>i.getAttribute('src')?.match(/unit_(\w+)\./)?.[1]).filter(Boolean);if(!cols.includes('snob'))throw Error('Brak kolumny szlachciców w rozkazach.');const returns=[],attacks=[],outgoing=[],seen=new Set();let bad=0;
@@ -475,6 +477,9 @@ function returnSummary(){const n=(S.returns||[]).reduce((a,r)=>a+(r.u.snob||0),0
 function fmtServer(ms){return new Intl.DateTimeFormat('pl-PL',{timeZone:'Europe/Warsaw',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(ms);}
 
 /* import z HTML gry */
+const TROOP_TABS=new Set(['complete','own_home','there','away','moving','support_detail','away_detail']);
+const troopTab=doc=>{for(const el of doc.querySelectorAll('.selected, a.selected')){const a=el.matches('a')?el:el.querySelector('a[href*="type="]');if(a){try{const t=new URL(a.getAttribute('href'),'https://x.invalid').searchParams.get('type');if(TROOP_TABS.has(t))return t;}catch(e){}}const txt=el.textContent.replace(/[[\]<>]/g,'').trim().toLowerCase();if(!a&&txt==='własne')return 'own_home';}return '';};
+const troopRowLabel=tr=>[...tr.cells].map(td=>td.textContent.trim().replace(/\s+/g,' ')).find(t=>/^(?:własne|w wiosce|poza wioską|w drodze|razem)$/i.test(t))?.toLowerCase()||'';
 function parse(html){
   const doc=new DOMParser().parseFromString(html,'text/html');
   const m=html.match(/"units":\[([^\]]*)\]/);const units=m?m[1].replace(/"/g,'').split(','):U;
@@ -485,7 +490,10 @@ function parse(html){
     const u={};const tr=sp.closest('tr');
     const bs=tr&&tr.querySelector('td.b_snob');
     if(bs){const txt=bs.textContent.trim();if(!/^(?:[0-3]|[-–—])$/.test(txt))throw Error('Nieczytelny poziom pałacu w '+name+'.');const palLevel=/^\d$/.test(txt)?+txt:0;const queued=[...tr.querySelectorAll(".order_queue .queue_icon img")].find(i=>/\/buildings\/snob\.(?:webp|png|gif)(?:[?#]|$)/i.test(i.getAttribute("src")||""));const title=queued?.getAttribute("title")||"";const palQueued=palLevel===0&&!!queued;const palQueuedAt=palQueued?arrival(title.replace(/(\d{1,2}:\d{2})(?![:\d])/g,"$1:00"),Number(gameMeta(html)?.time_generated)||snapshot(doc)):0;out.push({id,name,x:c.x,y:c.y,u:{},pal:palLevel>0,palLevel,palQueued,palQueuedAt,bOnly:true});return}
-    const home=sp.closest('tbody')&&[...sp.closest('tbody').querySelectorAll('tr')].find(x=>[...x.cells].some(td=>td.textContent.trim()==='w wiosce'));
+    // Tylko wiersz „własne”: „w wiosce” zawiera też wsparcie z innych wiosek i od innych graczy.
+    const home=sp.closest('tbody')&&[...sp.closest('tbody').querySelectorAll('tr')].find(x=>troopRowLabel(x)==='własne');
+    if(!home&&tr&&!troopRowLabel(tr)&&tr.querySelector('td.unit-item')&&troopTab(doc)!=='own_home')throw Error('Nie rozpoznano zakładki przeglądu wojsk przy '+name+'. Wczytaj Przegląd → Wojska, zakładka Wszystkie (z wierszem „własne”).');
+    if(!home&&tr&&troopRowLabel(tr))throw Error('Wiersz „'+troopRowLabel(tr)+'” przy '+name+' nie jest własnym wojskiem. Wczytaj Przegląd → Wojska, zakładka Wszystkie albo Własne.');
     let cells=home?[...home.querySelectorAll('td.unit-item')]:tr?[...tr.querySelectorAll('td.unit-item')]:[];
     if(cells.length===units.length){cells.forEach((td,i)=>u[units[i]]=parseInt(td.textContent)||0)}else if(cells.length){
       const list=units.filter(k=>k!=='snob'&&k!=='militia');
@@ -493,7 +501,7 @@ function parse(html){
       const nx=cells[cells.length-1].nextElementSibling;u.snob=nx?parseInt(nx.textContent)||0:0;
       if(nx&&nx.querySelector('a[href*="screen=snob"]'))u._pal=1;
     }else{
-      const tb=sp.closest('tbody');const r=tb&&[...tb.querySelectorAll('tr')].find(x=>[...x.cells].some(td=>td.textContent.trim()==='w wiosce'));
+      const tb=sp.closest('tbody');const r=tb&&[...tb.querySelectorAll('tr')].find(x=>troopRowLabel(x)==='własne');
       if(!r)return;[...r.querySelectorAll('td.unit-item')].forEach((td,i)=>{if(units[i])u[units[i]]=parseInt(td.textContent)||0});
     }
     const p=false;delete u._pal;
@@ -547,7 +555,7 @@ $('tBulkAdd').addEventListener('click',()=>{
 document.addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b)return;
   if(b.dataset.del){S.targets=S.targets.filter(t=>t.id!=b.dataset.del);all()}
-  if(b.dataset.shift){const ms=+b.dataset.shift*3600e3;S.targets.forEach(t=>{const d=new Date(new Date(t.arr).getTime()+ms);t.arr=d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())+'T'+p2(d.getHours())+':'+p2(d.getMinutes())+':'+p2(d.getSeconds())});all()}
+  if(b.dataset.shift){const ms=+b.dataset.shift*3600e3;S.targets.forEach(t=>{t.arr=localDateSec(arrMs(t.arr)+ms)});all()}
   if(b.dataset.dv){S.villages=S.villages.filter(v=>v.id!=b.dataset.dv);all()}
   if(b.dataset.done){const t=S.targets.find(x=>x.id==b.dataset.done);if(t){if(b.dataset.dk==='barb'){t.barbDone=t.barbDone||{};t.barbDone[b.dataset.dx]=!t.barbDone[b.dataset.dx]}else if(b.dataset.dk==='clr'){t.offDoneI=t.offDoneI||{};t.offDoneI[b.dataset.dx]=!t.offDoneI[b.dataset.dx]}else t.done=!t.done;save();renderSends()}}
 });
@@ -564,12 +572,12 @@ $('sOff3').addEventListener('change',e=>{S.settings.off3=Math.max(0,+e.target.va
 $('sWin').addEventListener('change',e=>{S.settings.win=Math.max(0,+e.target.value||0);all()});
 $('sEscAxe').addEventListener('change',e=>{S.settings.esc.axe=Math.max(0,+e.target.value||0);all()});
 $('sEscLight').addEventListener('change',e=>{S.settings.esc.light=Math.max(0,+e.target.value||0);all()});
-$('sSpeeds').addEventListener('change',e=>{const k=e.target.dataset.sp;if(k){S.settings.speed[k]=+e.target.value||S.settings.speed[k];all()}});
+$('sSpeeds').addEventListener('change',e=>{const k=e.target.dataset.sp;if(k){S.settings.speed[k]=+e.target.value||S.settings.speed[k];S.settings.speedSource={domain:S.settings.domain,from:'manual',stamp:Date.now()};delete S.settings.speedPending;all()}});
 $('reset').addEventListener('click',()=>{if(!confirm('Usunąć wszystkie dane i akcję?'))return;S=def();kAtt=[];kRender();all();importStatus();++mapRevision;mapData=[];mapOwners=[];mapTimestamp=0;mapSource='';$('mapStatus').textContent='Nie wczytano mapy.'});
 const views=['ekspansja','wysylki','cele','klin','wioski','ustawienia','analiza','gospodarka','ofensywa','rozpoznanie','relikty'];
 function route(){const h=location.hash.slice(1);const v=views.includes(h)?h:(S.queue?.length?'wysylki':'wioski');if(v==='klin')renderThreats();if(v==='gospodarka')ecoRender();if(v==='ofensywa')offRender();if(v==='rozpoznanie')reconLoad();if(v==='analiza'){strSavedRender();if(S.autoAnalysis&&!strategicResult&&mapOwners.length&&S.villages.length&&!S.sample)$('strRun').click();}views.forEach(x=>{$('v-'+x).classList.toggle('on',x===v)});document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on',a.dataset.v===v))}
 addEventListener('hashchange',route);
-const t0=new Date(Date.now()+12*3600e3);t0.setMinutes(0,0,0);$('tArr').value=t0.getFullYear()+'-'+p2(t0.getMonth()+1)+'-'+p2(t0.getDate())+'T'+p2(t0.getHours())+':00:00';
+$('tArr').value=localDate(Math.floor((Date.now()+12*3600e3)/3600e3)*3600e3).slice(0,13)+':00:00';
 
 let selectedBonusVillage='';
 function renderBonus(){const vs=S.villages;const sel=vs.find(v=>String(v.id)===selectedBonusVillage)||vs[0];if(sel)selectedBonusVillage=String(sel.id);const end=Number(S.settings.nbGEnd)||0;const localEnd=end?localDate(end):'';const localStart=S.settings.nbGStart?localDate(S.settings.nbGStart):'';
@@ -598,7 +606,9 @@ function mapStatus(extra=''){ $('mapStatus').textContent='Świat: '+S.settings.d
 function importMap(txt,source='plik',stamp=Date.now(),persist=true){const rows=[];const lines=txt.trim().split(/\r?\n/);for(const line of lines){const a=line.trim().split(',');if(a.length>=6&&[0,2,3,4,5].every(i=>/^\d+$/.test(a[i]))&&+a[2]<=999&&+a[3]<=999)rows.push({id:+a[0],x:+a[2],y:+a[3],owner:+a[4],pts:+a[5]});}if(!rows.length||rows.length<lines.length*.95||new Set(rows.map(v=>v.id)).size!==rows.length||new Set(rows.map(coordKey)).size!==rows.length)throw Error('To nie jest poprawny plik village.txt (format lub powtórzone wioski).');const changed=rows.length!==mapOwners.length||rows.some((v,i)=>{const q=mapOwners[i];return !q||q.id!==v.id||q.owner!==v.owner||q.pts!==v.pts||q.x!==v.x||q.y!==v.y;});if(changed)invalidateDraft();mapOwners=rows;mapData=rows.filter(v=>v.owner===0);mapTimestamp=stamp;mapSource=source;let note='';if(persist){try{localStorage.setItem(mapKey(),JSON.stringify({txt:rows.map(v=>[v.id,'',v.x,v.y,v.owner,v.pts].join(',')).join('\n'),stamp,source}))}catch(e){note='Mapa działa, ale nie udało się zapisać kopii w przeglądarce.'}}mapStatus(note);if(source!=='zapisana kopia')reconRecord('villages',stamp);if(changed){offInvalidate();reconInvalidate();}if(typeof kAtt!=='undefined')renderQueue();if(location.hash==='#analiza'&&S.autoAnalysis&&!strategicResult&&S.villages.length&&!S.sample)$('strRun').click();}
 async function refreshMap(){const domain=S.settings.domain;const btn=$('expFetch');if(!safeDomain(domain)){$('mapStatus').textContent='Nieprawidłowy świat – wybierz domenę plNNN.plemiona.pl.';btn.disabled=false;return;}try{publicAttempt(domain,'village')}catch(e){if(mapTimestamp)mapStatus(e.message);else $('mapStatus').textContent=e.message;btn.disabled=false;return;}const rev=++mapRevision;btn.disabled=true;if(mapTimestamp)mapStatus('Odświeżanie…');else $('mapStatus').textContent='Pobieranie mapy…';let error='';const world=domain.match(/^pl(\d+)\.plemiona\.pl$/);const urls=world&&location.protocol!=='file:'?[publicMapProxy(),'/api/public/pl'+world[1]+'/map/village.txt']:[];try{for(const url of urls){try{const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),15000);let txt;try{const r=await fetch(url,{signal:ctl.signal,cache:'no-store',credentials:'omit',redirect:'error'});if(!r.ok)throw Error('HTTP '+r.status);txt=await r.text()}finally{clearTimeout(timer)}if(rev!==mapRevision)return;importMap(txt,url.startsWith('/')?'proxy hostingu':'serwer Plemion');return}catch(e){error+=(error?' | ':'')+url+': '+e.message}}if(rev===mapRevision){if(mapTimestamp)mapStatus('Odświeżenie nieudane – używam zapisanej mapy ('+error+').');else $('mapStatus').textContent='Nie udało się pobrać mapy ('+error+'). Kolejna próba po upływie godziny (także ręcznie).'}}finally{if(rev===mapRevision)btn.disabled=false}}
 async function startMap(){importLinks();++mapRevision;mapData=[];mapOwners=[];mapTimestamp=0;mapSource='';const domain=S.settings.domain,rev=mapRevision;if(offPublic.domain!==domain){offPublic={players:null,allies:null,domain,stamps:{}};offInvalidate();reconInvalidate();offRender();}if(!safeDomain(S.settings.domain)){$('mapLink').removeAttribute('href');$('mapProxyLink').removeAttribute('href');$('mapStatus').textContent='Nieprawidłowy świat.';return;}$('mapLink').href=mapUrl();$('mapProxyLink').href=publicMapProxy();$('mapAuto').checked=mapAutoEnabled();try{const saved=JSON.parse(localStorage.getItem(mapKey())||'null');if(saved?.txt&&saved.stamp)importMap(saved.txt,'zapisana kopia',saved.stamp,false)}catch(e){}await restorePublic(domain);if(domain!==S.settings.domain||rev!==mapRevision)return;$('expFetch').disabled=false;autoPublic();}
-function autoPublic(){if(!mapAutoEnabled()||document.hidden||navigator.onLine===false||!safeDomain(S.settings.domain))return;const domain=S.settings.domain;if(!$('expFetch').disabled&&(!mapTimestamp||Date.now()-mapTimestamp>=3600000))refreshMap();for(const kind of ['players','allies'])if(offPublic.domain!==domain||!offPublic[kind]||Date.now()-offPublic.stamps[kind]>=3600000)fetchPublic(kind,domain).catch(e=>{if(domain===S.settings.domain)$('publicFetchMsg').textContent=kind+': '+e.message;});}
+function autoPublic(){if(!mapAutoEnabled()||document.hidden||navigator.onLine===false||!safeDomain(S.settings.domain))return;const domain=S.settings.domain;if(!$('expFetch').disabled&&(!mapTimestamp||Date.now()-mapTimestamp>=3600000))refreshMap();if(speedFromGameNeeded()&&S.settings.speedSource?.from!=='manual'&&S.settings.speedPending?.domain!==domain)fetchPublic('unitInfo',domain).then(m=>{if(domain===S.settings.domain&&m)$('publicFetchMsg').textContent=m;}).catch(e=>{if(domain===S.settings.domain&&!/^Limit publicznych danych/.test(e.message))$('publicFetchMsg').textContent='unit_info: '+e.message;});
+ const pend=S.settings.speedPending;if(pend?.domain===domain&&S.settings.speedSource?.from==='manual')delete S.settings.speedPending;else if(pend?.domain===domain&&!qrows().some(r=>!r.released&&['todo','opened'].includes(r.status)))setGameSpeeds(pend.speed,domain,pend.stamp);
+ for(const kind of ['players','allies'])if(offPublic.domain!==domain||!offPublic[kind]||Date.now()-offPublic.stamps[kind]>=3600000)fetchPublic(kind,domain).catch(e=>{if(domain===S.settings.domain)$('publicFetchMsg').textContent=kind+': '+e.message;});}
 $('expFetch').onclick=refreshMap;$('mapAuto').onchange=()=>{S.settings.mapAuto=$('mapAuto').checked;save();autoPublic();};setInterval(autoPublic,60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)autoPublic();});window.addEventListener('online',autoPublic);
 $('expText').addEventListener('input',invalidateDraft);
 /* Analiza strategiczna mapy – tylko odczyt, niezależna od kolejki. */
@@ -612,7 +622,7 @@ function strategicRegions(rows, villages, excluded, options){
  const own=villages.map(v=>({...byId.get(v.id),id:v.id,x:v.x,y:v.y,owner,pts:byId.get(v.id)?.pts||0}));
  const others=rows.filter(v=>v.owner!==0&&v.owner!==owner&&!ownByCoord.has(coordKey(v)));
  const free=rows.filter(v=>v.owner===0&&!ownByCoord.has(coordKey(v))&&!excluded.has(coordKey(v))&&v.pts>=minPts);
- const palaceSources=villages.filter(confirmedPal), maxReach=Math.min(70,Number(options.recruitReach)||70);
+ const palaceSources=villages.filter(confirmedPal), maxReach=Math.min(maxNobDist(),Number(options.recruitReach)||maxNobDist());
  const cell=10;function index(list){const m=new Map();for(const p of list){const k=Math.floor(p.x/cell)+','+Math.floor(p.y/cell);if(!m.has(k))m.set(k,[]);m.get(k).push(p)}return m;}
  function nearby(m,c,r){const a=[];for(let x=Math.floor((c.x-r)/cell);x<=Math.floor((c.x+r)/cell);x++)for(let y=Math.floor((c.y-r)/cell);y<=Math.floor((c.y+r)/cell);y++)for(const p of m.get(x+','+y)||[])if(dist(c,p)<=r+1e-9)a.push(p);return a;}
  const fi=index(free),oi=index(own),ei=index(others);const inArea=c=>!focus||dist(c,focus)<=area;
@@ -640,7 +650,7 @@ function accountRegions(rows,villages,excluded,options,attackTargets=[],queue=[]
  for(const r of queue)if(offensive(r)&&Number(r.units?.snob)>0){if(r.status==='sent'&&Number(r.opened||0)<=Number(options.commandStamp||0)&&Number(r.etaEnd||r.eta||0)>0&&Number(r.etaEnd||r.eta)<=Number(options.commandStamp||0))continue;add(r.t,['sent','opened'].includes(r.status)?'opened':'planned');}
  const pending=[...pendingBy.values()], assets=[...own,...pending];
  const free=rows.filter(v=>v.owner===0&&!ownKeys.has(coordKey(v))&&!pendingBy.has(coordKey(v))&&!excluded.has(coordKey(v))&&v.pts>=minPts), others=rows.filter(v=>v.owner!==0&&v.owner!==owner&&!ownKeys.has(coordKey(v))&&!pendingBy.has(coordKey(v)));
- const actual=own.filter(confirmedPal), maxReach=Math.min(70,Number(options.recruitReach)||70), nearPal=c=>actual.length?Math.min(...actual.map(p=>dist(p,c))):Infinity;
+ const actual=own.filter(confirmedPal), maxReach=Math.min(maxNobDist(),Number(options.recruitReach)||maxNobDist()), nearPal=c=>actual.length?Math.min(...actual.map(p=>dist(p,c))):Infinity;
  const centers=[], make=(c,kind)=>({c,kind,level:c.palLevel??null,members:[],near:[],count:0,nearest:nearPal(c),centerReach:nearPal(c)<=maxReach});
  for(const v of actual)centers.push(make(v,'palace'));for(const v of own.filter(v=>!confirmedPal(v)&&v.palQueued===true))centers.push(make(v,'building'));
  const nearest=(v,cs)=>{let best=null,d=Infinity;for(const r of cs){const z=dist(v,r.c);if(z<=radius+1e-9&&z<d-1e-9){best=r;d=z;}}return best;};
@@ -663,20 +673,20 @@ function centerAction(r){return r.kind==='palace'?'Rekrutuj w istniejących pał
 // Rekomendacja strategiczna, nie rezerwacja ani harmonogram rekrutacji.
 function recruitmentPlan(targets,villages,own,opts){
  const ownIds=new Set(own.map(v=>Number(v.id))), ownCoords=new Set(own.map(coordKey));
- const speed=Number(opts.speed), reach=Math.min(70,Math.max(0,Number(opts.reach))), maxHours=Number(opts.maxHours);
+ const speed=Number(opts.speed), reach=Math.min(maxNobDist(),Math.max(0,Number(opts.reach))), maxHours=Number(opts.maxHours);
  const sources=villages.filter(v=>confirmedPal(v)&&ownIds.has(Number(v.id))&&ownCoords.has(coordKey(v))).map(v=>({v,targets:[],need:0,free:opts.free(v)}));
  const unassigned=[];
  for(const t of targets){
    const candidates=sources.map(p=>({p,d:dist(p.v,t)})).filter(x=>x.d<=reach+1e-9&&speed>0&&x.d*speed/60<=maxHours+1e-9).sort((a,b)=>a.d-b.d||a.p.v.x-b.p.v.x||a.p.v.y-b.p.v.y);
    if(!candidates.length){unassigned.push(t);continue;}
-   const needed=p=>Math.ceil((opts.need||100)/(20+Math.max(0,Number(p.v.nb)||0)));const additional=p=>p.free==null?needed(p):Math.max(0,p.need+needed(p)-p.free)-Math.max(0,p.need-p.free);candidates.sort((a,b)=>additional(a.p)-additional(b.p)||a.d-b.d);const {p,d}=candidates[0];const n=needed(p);
+   const needed=p=>Math.ceil((opts.need||100)/(baseDrop()+Math.max(0,Number(p.v.nb)||0)));const additional=p=>p.free==null?needed(p):Math.max(0,p.need+needed(p)-p.free)-Math.max(0,p.need-p.free);candidates.sort((a,b)=>additional(a.p)-additional(b.p)||a.d-b.d);const {p,d}=candidates[0];const n=needed(p);
    p.targets.push({t,d,n});p.need+=n;
  }
  const active=sources.filter(p=>p.targets.length).map(p=>({...p,more:p.free==null?null:Math.max(0,p.need-p.free),avg:p.targets.reduce((s,x)=>s+x.d,0)/p.targets.length,max:Math.max(...p.targets.map(x=>x.d))})).sort((a,b)=>b.need-a.need||a.avg-b.avg);
  return {sources,active,unassigned};
 }
 function renderRecruitment(targets,own){
- const el=$('strRecruit'), speed=Number(S.settings.speed.snob), maxHours=Number($('strRecruitHours').value), reach=70;
+ const el=$('strRecruit'), speed=Number(S.settings.speed.snob), maxHours=Number($('strRecruitHours').value), reach=maxNobDist();
  if(!(maxHours>0&&Number.isFinite(maxHours)&&speed>0&&Number.isFinite(speed))){el.innerHTML='<h2>Rekrutacja szlachciców</h2><p class="warn">Ustaw poprawny maksymalny czas marszu i prędkość szlachcica.</p>';return;}
  const free=v=>{if(!v.stamp||!S.importLog?.troops||!S.importLog?.commands)return null;return Math.max(0,Number(kStock(v,Infinity).snob)||0);};
  const r=recruitmentPlan(targets,S.villages,own,{speed,reach,maxHours,free,need:loyaltyNeed((Number($('expGap').value)||30)*60000)});
@@ -698,7 +708,7 @@ $('strFilters').onchange=()=>{strListRender();const ids=strVisible();if(ids.incl
 $('strDetails').addEventListener('click',e=>{const b=e.target.closest('[data-str-nav]');if(!b)return;const ids=strVisible(),pos=ids.indexOf(strSelected);if(b.dataset.strNav==='up'){$('strList').scrollIntoView({behavior:'smooth'});return;}const i=ids[pos+(b.dataset.strNav==='next'?1:-1)];if(i!=null){strategyDraw(i);$('strDetails').scrollIntoView({behavior:'smooth'});}});
 
 function clearStrategy(){if(strTransferring)return;strategicResult=null;strSelected=-1;if($('strRegions')){$('strRecruitAll').disabled=true;$('strRegions').innerHTML='';$('strDetails').innerHTML='';$('strMsg').textContent='Dane lub parametry zmienione. Uruchom analizę.';if($('strRecruit'))$('strRecruit').innerHTML='<h2>Rekrutacja szlachciców</h2><p class="hint">Uruchom analizę mapy i wybierz skupisko.</p>';}}
-function strategyRead(){const radius=+$('strRadius').value,reach=+$('strReach').value,area=+$('strArea').value,minPts=+$('strMinPts').value,raw=$('strFocus').value.trim(),focus=raw?co(raw):null;if(!(radius>=1&&radius<=20&&reach>=1&&reach<=100&&area>=1&&area<=100&&minPts>=0)||raw&&!/^\d{1,3}\s*\|\s*\d{1,3}$/.test(raw))throw Error('Sprawdź promienie, punkty i format współrzędnych.');return {radius,reach,area,minPts,focus,owner:S.importPlayerId,recruitReach:Math.min(70,Number($('strRecruitHours').value)*60/Number(S.settings.speed.snob))};}
+function strategyRead(){const radius=+$('strRadius').value,reach=+$('strReach').value,area=+$('strArea').value,minPts=+$('strMinPts').value,raw=$('strFocus').value.trim(),focus=raw?co(raw):null;if(!(radius>=1&&radius<=20&&reach>=1&&reach<=100&&area>=1&&area<=100&&minPts>=0)||raw&&!/^\d{1,3}\s*\|\s*\d{1,3}$/.test(raw))throw Error('Sprawdź promienie, punkty i format współrzędnych.');return {radius,reach,area,minPts,focus,owner:S.importPlayerId,recruitReach:Math.min(maxNobDist(),Number($('strRecruitHours').value)*60/Number(S.settings.speed.snob))};}
 function strategyDraw(i){const r=strategicResult?.ranked[i];if(!r)return;strSelected=i;strListRender();const {radius}=strategicResult.options;const range=Math.max(radius,10),c=r.c;const near=r.near.slice().sort((a,b)=>dist(a,c)-dist(b,c)||b.pts-a.pts);const kind=strKind(r), members=r.members||[];
  const points=(list,color,shape)=>list.filter(v=>Math.abs(v.x-c.x)<=range&&Math.abs(v.y-c.y)<=range).map(v=>shape==='square'?`<rect x="${v.x-.23}" y="${v.y-.23}" width=".46" height=".46" fill="${color}"><title>${coordKey(v)}</title></rect>`:`<circle cx="${v.x}" cy="${v.y}" r=".25" fill="${color}"><title>${coordKey(v)} · ${v.pts||0} pkt</title></circle>`).join('');
  $('strDetails').innerHTML=strNav()+'<h2>'+coordKey(c)+' – '+kind+'</h2><p><b>'+r.count+'</b> wolnych celów w promieniu '+radius+' · średnio '+r.avg.toFixed(2)+' pola · '+r.outer+' dodatkowych do '+range+' pól · '+r.foreign+' cudzych wiosek w tym większym promieniu.</p><svg role="img" aria-label="Mapa okolicy proponowanego pałacu" style="width:100%;max-height:460px;background:#f7efd9" viewBox="'+(c.x-range-1)+' '+(c.y-range-1)+' '+(range*2+2)+' '+(range*2+2)+'"><circle cx="'+c.x+'" cy="'+c.y+'" r="'+radius+'" fill="#74a466" fill-opacity=".12" stroke="#528043" stroke-width=".08"/>'+points(strategicResult.others,'#ba6557','square')+points(strategicResult.own,'#3774a3','square')+points(strategicResult.pending||[],'#e38b18','square')+points(strategicResult.free,'#aaa18a')+points(near,'#358a38')+'<circle cx="'+c.x+'" cy="'+c.y+'" r=".43" fill="#d48b20" stroke="#68401c" stroke-width=".08"/></svg><p class="hint">Zielone: cele; szare: dalsze wolne barbarzyńce; niebieskie: własne; pomarańczowe: przejmowane lub zaplanowane; czerwone: cudze (nie oznaczają wroga); złote: centrum.</p><label>Współrzędne celów<textarea readonly id="strCoords" rows="3">'+near.map(coordKey).join(' ')+'</textarea></label><div class="row"><button class="sec" id="strCopy">Kopiuj cele</button><button id="strUse">Przenieś cele do Ekspansji</button></div><p class="hint" id="strCopyMsg"></p><div class="scroll"><table><tr><th>Cel</th><th>Punkty</th><th>Odległość do centrum</th></tr>'+near.map(t=>'<tr><td>'+targetLink(t,t.id,S.settings.domain)+'</td><td>'+t.pts+'</td><td>'+dist(t,c).toFixed(2)+'</td></tr>').join('')+'</table></div>';
@@ -757,7 +767,7 @@ $('expRun').onclick=async()=>{const btn=$('expRun');if(S.targets.length){$('expM
  const bonus={factor:1,end:0};if($('expSlayer').checked){const pct=+$('expSlayerPct').value, m=$('expSlayerEnd').value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);if(!(pct>0&&pct<=100)||!m)throw Error('Podaj procent i termin wygaśnięcia Pogromcy.');bonus.end=warsaw(+m[1],+m[2],+m[3],+m[4],+m[5],0);if(bonus.end>now)bonus.factor=1+pct/100;else bonus.end=0;}
  const H=+$('expHours').value,R=+$('expRadius').value,K=Math.min(100,Math.floor(+$('expCenters').value)),A=+$('expArea').value,C=co($('expCenter').value);if($('expCenter').value.trim()&&(!/^\s*\d{1,3}\s*\|\s*\d{1,3}\s*$/.test($('expCenter').value)||!C))throw Error('Podaj środek w formacie 335|570 albo pozostaw pusty.');if(!(H>0&&R>0&&K>=0&&A>0))throw Error('Wpisz dodatnie limity.');if(S.sample||!S.villages.length||!S.importLog?.troops||!S.importLog?.commands)throw Error('Najpierw wczytaj aktualne wojska i rozkazy w zakładce Moje wioski.');if(!mapData.length&&!$('expText').value.trim())throw Error('Wczytaj mapę village.txt w zakładce Moje wioski.');
  if(mapOwners.length){const byId=new Map(mapOwners.map(v=>[v.id,v]));if(S.villages.some(v=>byId.has(v.id)&&coordKey(byId.get(v.id))!==coordKey(v)))throw Error('Mapa i konto mają różne ID/współrzędne. Wczytaj właściwą mapę.');}const ids=new Set(S.villages.map(v=>v.id)),owners=new Set(mapOwners.filter(v=>ids.has(v.id)&&v.owner>0).map(v=>v.owner));const allOwn=S.villages;const own=new Set([...S.villages,...allOwn].map(coordKey)),excluded=new Set(readMap($('expExclude').value).map(coordKey));S.targets.forEach(t=>excluded.add(coordKey(t)));(S.attackTargets||[]).forEach(t=>excluded.add(coordKey(t)));for(const t of acceptedTargets())excluded.add(t);
- const src=S.villages.map(freeBatches).filter(v=>v.u.snob>0),reach=t=>src.some(v=>dist(v,t)<=70&&Math.round(travMs(v,t,{snob:1})/1000/bonus.factor)*1000<=H*3600000);
+ const src=S.villages.map(freeBatches).filter(v=>v.u.snob>0),reach=t=>src.some(v=>dist(v,t)<=maxNobDist()&&Math.round(travMs(v,t,{snob:1})/1000/bonus.factor)*1000<=H*3600000);
  const raw=$('expText').value.trim()?readMap($('expText').value).map(t=>mapOwners.length?mapData.find(v=>coordKey(v)===coordKey(t)):t).filter(Boolean):mapData;
  let candidates=raw.filter(t=>!own.has(coordKey(t))&&!excluded.has(coordKey(t))&&(!C||dist(t,C)<=A)&&reach(t));
  const orig=S.targets,origV=S.villages,avail=S.settings.avail;let chosen=[],groups=[],result=[];
@@ -773,7 +783,7 @@ $('expRun').onclick=async()=>{const btn=$('expRun');if(S.targets.length){$('expM
    const target={...t,id:1,type:'barb',exp:true,maxH:H,expFactor:bonus.factor,loyaltyNeed:loyaltyNeed(gap),arr:new Date(now+H*3600000+60000).toISOString()};
    const trySources=excludedIds=>{let rr;try{globalOverride=g;S.targets=[target];S.villages=remaining.filter(v=>!excludedIds.has(v.id));S.settings.avail={on:false};rr=plan().filter(r=>r.kind==='barb')}finally{S.targets=orig;S.villages=origV;S.settings.avail=avail;globalOverride=null}
      if(!rr.length||!rr.every(r=>r.src&&Math.round(r.sec/bonus.factor)*1000<=H*3600000))return {rr,out:null};const ready=readyRows(rr);if(ready.some(r=>!Number.isFinite(r.notBefore)))return {rr,out:null};
-     const out=syncTarget(ready,[...fixedRows,...result],from,to,gap,bonus,H*3600000,g?Number(S.settings.nbGStart||0):0,g?Number(S.settings.nbGEnd):Infinity);if(!out)return {rr,out:null};for(const r of out)r.drop=20+(r.src.nb||0)+globalAt(r.eta);return {rr,out:out.reduce((n,r)=>n+r.drop,0)>=loyaltyNeed(gap)?out:null};};
+     const out=syncTarget(ready,[...fixedRows,...result],from,to,gap,bonus,H*3600000,g?Number(S.settings.nbGStart||0):0,g?Number(S.settings.nbGEnd):Infinity);if(!out)return {rr,out:null};for(const r of out)r.drop=baseDrop()+(r.src.nb||0)+globalAt(r.eta);return {rr,out:out.reduce((n,r)=>n+r.drop,0)>=loyaltyNeed(gap)?out:null};};
    const first=trySources(new Set());if(first.out)return first.out;
    // A geographically closest combination may not fit the dispatch windows. Try up to four alternative source sets.
    let best=null;for(const id of [...new Set(first.rr.filter(r=>r.src).map(r=>r.src.id))].slice(0,4)){const candidate=trySources(new Set([id])).out;if(candidate&&(!best||candidate.length<best.length||candidate.length===best.length&&returnCost(candidate)<returnCost(best)))best=candidate;}return best;
@@ -788,8 +798,8 @@ $('expRun').onclick=async()=>{const btn=$('expRun');if(S.targets.length){$('expM
  const active=new Set(candidates.map(coordKey)),blocked=new Set(),centers=[...allOwn,...candidates].map(c=>({c,near:nearOf(c)})).filter(o=>o.near.length);
  const maxGroups=K||Math.max(1,start),isExisting=c=>origV.some(v=>coordKey(v)===coordKey(c)&&confirmedPal(v));
  // A quick necessary population check excludes candidates no longer reachable by enough nobles.
- const potentialDrop=v=>20+(v.nb||0)+(Number(S.settings.nbGEnd)>now?Number(S.settings.nbG)||0:0);
- const possible=t=>remaining.reduce((n,v)=>n+(v.u.snob>0&&dist(v,t)<=70&&Math.round(travMs(v,t,{snob:1})/1000/bonus.factor)*1000<=H*3600000?v.u.snob*potentialDrop(v):0),0)>=100;
+ const potentialDrop=v=>baseDrop()+(v.nb||0)+(Number(S.settings.nbGEnd)>now?Number(S.settings.nbG)||0:0);
+ const possible=t=>remaining.reduce((n,v)=>n+(v.u.snob>0&&dist(v,t)<=maxNobDist()&&Math.round(travMs(v,t,{snob:1})/1000/bonus.factor)*1000<=H*3600000?v.u.snob*potentialDrop(v):0),0)>=100;
  for(let g=0;g<maxGroups&&active.size;){
    const feasible=new Set();for(const t of candidates)if(active.has(coordKey(t))&&possible(t))feasible.add(coordKey(t));if(!feasible.size)break;
    const ranked=[];const cap=Math.floor(remaining.reduce((n,v)=>n+(v.u.snob||0)*potentialDrop(v),0)/100);
@@ -798,7 +808,7 @@ $('expRun').onclick=async()=>{const btn=$('expRun');if(S.targets.length){$('expM
      const closest=near.slice().sort((a,b)=>dist(a,o.c)-dist(b,o.c)).slice(0,upper);const max=Math.max(...closest.map(t=>dist(t,o.c)));const avg=closest.reduce((a,t)=>a+dist(t,o.c),0)/closest.length;ranked.push({c:o.c,near,upper,max,avg});}
    ranked.sort((a,b)=>b.upper-a.upper||a.max-b.max||a.avg-b.avg);const baseline=remaining,baseResult=result;fixedRows=[...queueFixed,...baseResult];let best=null;
    // Compare all centers whose optimistic count can still match or improve the best result.
-   const supply=t=>baseline.reduce((n,v)=>n+(v.u.snob>0&&dist(v,t)<=70&&Math.round(travMs(v,t,{snob:1})/1000/bonus.factor)*1000<=H*3600000?v.u.snob*potentialDrop(v):0),0);
+   const supply=t=>baseline.reduce((n,v)=>n+(v.u.snob>0&&dist(v,t)<=maxNobDist()&&Math.round(travMs(v,t,{snob:1})/1000/bonus.factor)*1000<=H*3600000?v.u.snob*potentialDrop(v):0),0);
    const supplyCache=new Map();const slack=t=>{const k=coordKey(t);if(!supplyCache.has(k))supplyCache.set(k,supply(t));return supplyCache.get(k)};
    let checked=0;
    for(const o of ranked){if(best&&o.upper<best.group.length)break;
@@ -819,7 +829,7 @@ $('expRun').onclick=async()=>{const btn=$('expRun');if(S.targets.length){$('expM
    }
    remaining=baseline;result=baseResult;if(!best)break;
    remaining=best.stock;result.push(...best.rows);blocked.add(coordKey(best.c));for(const t of best.group){chosen.push(t);active.delete(coordKey(t))}groups.push({center:best.c,targets:best.group});g++;
-   if(remaining.reduce((a,v)=>a+(v.u.snob||0),0)*Math.max(20,...remaining.map(potentialDrop))<100)break;
+   if(remaining.reduce((a,v)=>a+(v.u.snob||0),0)*Math.max(baseDrop(),...remaining.map(potentialDrop))<100)break;
    if(g%3===0)await new Promise(r=>setTimeout(r,0));
  }
  $('expMsg').textContent='Wolni szlachcice (z powrotami): '+start+' • przydzielono: '+result.length+' • pozostaje: '+(start-result.length)+' • cele: '+chosen.length+' • centra: '+groups.length+' • barbarzyńcy w zasięgu: '+candidates.length;
@@ -897,8 +907,9 @@ function holdRender(){const pick=$('holdPick'),sel=pick.value;pick.innerHTML='<o
 $('holdPick').onchange=()=>{const v=S.villages.find(v=>String(v.id)===$('holdPick').value);if(v)$('holdCoords').value=($('holdCoords').value+' '+coordKey(v)).trim();};
 $('holdSave').onclick=()=>{try{const coords=new Set(readMap($('holdCoords').value).map(coordKey)),vs=S.villages.filter(v=>coords.has(coordKey(v)));if(!coords.size||vs.length!==coords.size)throw Error('Podaj wyłącznie współrzędne własnych wiosek.');const until=$('holdUntil').value?parseLocal($('holdUntil').value):0;if($('holdUntil').value&&!(until>Date.now()))throw Error('Termin musi być w przyszłości.');const r={all:$('holdAll').checked,off:$('holdOff').checked,nob:$('holdNob').checked,def:$('holdDef').checked,until,reason:$('holdReason').value.slice(0,120)};if(!r.all&&!r.off&&!r.nob&&!r.def)throw Error('Wybierz kategorię.');S.tribalHolds??={};for(const v of vs)S.tribalHolds[v.id]={...r,coord:coordKey(v)};all();$('holdMsg').textContent='Zapisano '+vs.length+' rezerwacji. Sprawdź konflikty w Realizacji.';}catch(e){$('holdMsg').textContent=e.message;}};
 $('holdList').onclick=e=>{const id=e.target.dataset.unhold;if(id&&S.tribalHolds){delete S.tribalHolds[id];all();}};
-const offDefaultWorld=()=>S.settings.domain==='pl235.plemiona.pl'?{domain:S.settings.domain,speed:1.25,unitSpeed:.8,ratio:10,until:warsaw(2026,12,8,12,0,0),maxDist:70,regen:1.25,drop:20,retakeLoyalty:25,nightStart:'23:00',nightEnd:'08:00',morale:'time',source:'Ustawienia świata 235 przekazane przez użytkownika'}:null;
-function offWorld(){const w=S.worldConfig?.domain===S.settings.domain?S.worldConfig:offDefaultWorld();return w?{...w,retakeLoyalty:w.domain==='pl235.plemiona.pl'?25:null}:null;}
+const offDefaultWorld=()=>S.settings.domain==='pl235.plemiona.pl'?{domain:S.settings.domain,speed:1.25,unitSpeed:.8,ratio:10,until:pl235Until(),maxDist:70,regen:1.25,drop:20,retakeLoyalty:25,nightStart:'23:00',nightEnd:'08:00',morale:'time',source:'Ustawienia świata 235 przekazane przez użytkownika'}:null;
+function offWorld(){const key=S.settings.domain,cfg=S.worldConfig;if(offWorld.c&&offWorld.k===key&&offWorld.cfg===cfg)return offWorld.c;const r=offWorldCalc();offWorld.k=key;offWorld.cfg=cfg;offWorld.c=r;return r;}
+function offWorldCalc(){const w=S.worldConfig?.domain===S.settings.domain?S.worldConfig:offDefaultWorld();return w?{...w,retakeLoyalty:w.domain==='pl235.plemiona.pl'?25:null}:null;}
 function offDataRender(){if(!$('offData'))return;const d=S.settings.domain,has=offPublic.domain===d,w=offWorld();$('offPlayerLink').href='/api/public/'+d.split('.')[0]+'/map/player.txt';$('offAllyLink').href='/api/public/'+d.split('.')[0]+'/map/ally.txt';$('offSettingsLink').href='/api/public/'+d.split('.')[0]+'/page/settings';const status=(has&&offPublic.players?offPublic.players.size+' graczy ('+fmtServer(offPublic.stamps.players)+')':'Brak player.txt')+' · '+(has&&offPublic.allies?offPublic.allies.size+' plemion':'Brak ally.txt')+' · '+(mapTimestamp?'Mapa: '+fmtServer(mapTimestamp):'Brak mapy');$('offData').textContent=status;$('offPublicStatus').textContent=status;$('offWorld').textContent=w?'Prędkość gry '+w.speed+' × jednostki '+w.unitSpeed+' · maks. marsz szlachcica '+w.maxDist+' pól · regeneracja '+w.regen+'/h · morale '+w.morale+' · '+(w.ratio&&Date.now()<w.until?'Blokada '+w.ratio+':1 do '+fmtServer(w.until):'Brak aktywnej blokady punktowej wg ustawień')+' · '+w.source:'Brak rozpoznanej konfiguracji świata.';$('offApplySpeed').disabled=!w;}
 function publicName(s){try{return decodeURIComponent(s.replace(/\+/g,' '));}catch{return s;}}
 function parsePublic(kind,txt){if(kind==='settings')return parseWorldSettings(txt);const out=new Map(),lines=txt.trim().split(/\r?\n/);for(const line of lines){const a=line.trim().split(',');if(kind==='players'&&a.length===6&&[0,2,3,4,5].every(i=>/^\d+$/.test(a[i])))out.set(+a[0],{id:+a[0],name:publicName(a[1]),ally:+a[2],villages:+a[3],pts:+a[4]});else if(kind==='allies'&&[7,8].includes(a.length)&&[0,3,4,5,6].every(i=>/^\d+$/.test(a[i])))out.set(+a[0],{id:+a[0],name:publicName(a[1]),tag:publicName(a[2])});}if(!out.size||out.size<lines.length*.95)throw Error('Niepoprawny plik '+kind);return out;}
@@ -911,10 +922,15 @@ function publicCacheDb(){if(!publicDbPromise)publicDbPromise=new Promise((resolv
 function publicCacheNotice(e){$('publicCacheMsg').textContent='Pamięć publicznych danych niedostępna: '+String(e?.message||e)+'. Planer działa bez trwałej kopii.';}
 async function persistPublic(domain,kind,value,stamp){try{const db=await publicCacheDb();const rows=[...value.values()].map(v=>kind==='players'?[v.id,v.name,v.ally,v.villages,v.pts]:[v.id,v.name,v.tag]);await new Promise((resolve,reject)=>{const tx=db.transaction('snapshots','readwrite'),os=tx.objectStore('snapshots'),req=os.get([domain,kind]);req.onsuccess=()=>{if(!req.result||req.result.stamp<=stamp)os.put({domain,kind,stamp,rows});};tx.oncomplete=resolve;tx.onerror=tx.onabort=()=>reject(tx.error||Error('Zapis przerwany'));});}catch(e){if(domain===S.settings.domain)publicCacheNotice(e);}}
 async function restorePublic(domain){try{const db=await publicCacheDb();const values=await Promise.all(['players','allies'].map(kind=>new Promise((resolve,reject)=>{const req=db.transaction('snapshots','readonly').objectStore('snapshots').get([domain,kind]);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);})));if(domain!==S.settings.domain||offPublic.domain!==domain)return;for(const row of values){if(!row||row.domain!==domain||!Number.isFinite(row.stamp)||row.stamp<=0||row.stamp>Date.now()||!Array.isArray(row.rows)||!row.rows.length||row.stamp<=(offPublic.stamps[row.kind]||0))continue;const players=row.kind==='players';const data=new Map(row.rows.map(a=>[a[0],players?{id:a[0],name:a[1],ally:a[2],villages:a[3],pts:a[4]}:{id:a[0],name:a[1],tag:a[2]}]));offPublic[row.kind]=data;offPublic.stamps[row.kind]=row.stamp;}offInvalidate();reconInvalidate();offRender();}catch(e){if(domain===S.settings.domain)publicCacheNotice(e);}}
-async function fetchPublic(kind,domain=S.settings.domain){if(domain!==S.settings.domain||!safeDomain(domain))throw Error('Zmieniono świat');const path={players:'map/player.txt',allies:'map/ally.txt',settings:'page/settings'}[kind];if(!path)throw Error('Nieznany zasób');publicAttempt(domain,kind);const r=await fetch('/api/public/'+domain.split('.')[0]+'/'+path,{credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error('HTTP '+r.status);const txt=await r.text();if(domain!==S.settings.domain)throw Error('Zmieniono świat');offSetPublic(kind,txt);}
-function offSetPublic(kind,txt){const value=parsePublic(kind,txt);if(kind==='settings'){S.worldConfig=value;save();}else{if(offPublic.domain!==S.settings.domain)offPublic={players:null,allies:null,domain:S.settings.domain,stamps:{}};offPublic[kind]=value;offPublic.stamps[kind]=Date.now();persistPublic(S.settings.domain,kind,value,offPublic.stamps[kind]);if(kind==='players')reconRecord('players',offPublic.stamps.players);}offInvalidate();reconInvalidate();offRender();}
-$('offFetch').onclick=async()=>{const domain=S.settings.domain,msg=[];$('offFetch').disabled=true;try{for(const kind of ['players','allies','settings']){try{await fetchPublic(kind,domain);msg.push(kind+': OK');}catch(e){msg.push(kind+': '+e.message);}}if(domain===S.settings.domain){offDataRender();$('offPublicStatus').textContent+=' · '+msg.join(' · ');}}finally{$('offFetch').disabled=false;}};
-$('offApplySpeed').onclick=()=>{const w=offWorld();if(!w)return;if(qrows().some(r=>!r.released&&r.status==='todo')){alert('Najpierw rozlicz aktywną kolejkę. Nie zmieniam prędkości w trakcie akcji.');return;}if(!confirm('Zastosować standardowe czasy marszu podzielone przez prędkość gry × jednostek? Zastąpi ręczne ustawienia.'))return;for(const [k,n] of Object.entries(def().settings.speed))S.settings.speed[k]=n/(w.speed*w.unitSpeed);S.settings.loyaltyRegen=w.regen;all();};
+async function fetchPublic(kind,domain=S.settings.domain){if(domain!==S.settings.domain||!safeDomain(domain))throw Error('Zmieniono świat');const path={players:'map/player.txt',allies:'map/ally.txt',settings:'page/settings',unitInfo:'interface/unit_info'}[kind];if(!path)throw Error('Nieznany zasób');publicAttempt(domain,kind);const r=await fetch('/api/public/'+domain.split('.')[0]+'/'+path,{credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error('HTTP '+r.status);const txt=await r.text();if(domain!==S.settings.domain)throw Error('Zmieniono świat');if(kind==='unitInfo')return applyUnitInfo(txt,domain);offSetPublic(kind,txt);}
+// Prędkości z gry (interface.php?func=get_unit_info) są już przeliczone przez prędkość świata i jednostek.
+function parseUnitInfo(xml){const doc=new DOMParser().parseFromString(xml,'text/xml'),root=doc.querySelector('config');if(!root||doc.querySelector('parsererror'))throw Error('Nieczytelne unit_info');const out={};for(const el of root.children){const v=Number(el.querySelector('speed')?.textContent);if(Number.isFinite(v)&&v>0)out[el.tagName]=v;}for(const k of ['spear','sword','axe','spy','light','heavy','ram','catapult','snob'])if(!out[k])throw Error('Brak prędkości '+k+' w unit_info');return out;}
+function applyUnitInfo(xml,domain){const sp=parseUnitInfo(xml);if(domain!==S.settings.domain)throw Error('Zmieniono świat');if(S.settings.speedSource?.domain===domain&&S.settings.speedSource.from==='manual')return 'prędkości ustawione ręcznie – pominięto dane z gry';if(qrows().some(r=>!r.released&&['todo','opened'].includes(r.status))){S.settings.speedPending={domain,speed:sp,stamp:Date.now()};save();return 'prędkości z gry pobrane – zastosuję po rozliczeniu aktywnej kolejki';}setGameSpeeds(sp,domain,Date.now());return 'prędkości jednostek z gry';}
+function setGameSpeeds(sp,domain,stamp){let changed=false;for(const [k,n] of Object.entries(sp))if(k!=='militia'&&S.settings.speed[k]!==n){S.settings.speed[k]=n;changed=true;}S.settings.speedSource={domain,from:'unit_info',stamp};delete S.settings.speedPending;if(changed)all();else{save();renderSettings();}}
+function speedFromGameNeeded(){const s=S.settings.speedSource;return !s||s.domain!==S.settings.domain||(s.from==='unit_info'&&Date.now()-s.stamp>7*86400000);}
+function offSetPublic(kind,txt){const value=parsePublic(kind,txt);if(kind==='settings'){S.worldConfig=Object.freeze(value);save();}else{if(offPublic.domain!==S.settings.domain)offPublic={players:null,allies:null,domain:S.settings.domain,stamps:{}};offPublic[kind]=value;offPublic.stamps[kind]=Date.now();persistPublic(S.settings.domain,kind,value,offPublic.stamps[kind]);if(kind==='players')reconRecord('players',offPublic.stamps.players);}offInvalidate();reconInvalidate();offRender();}
+$('offFetch').onclick=async()=>{const domain=S.settings.domain,msg=[];$('offFetch').disabled=true;try{for(const kind of ['players','allies','settings',...(S.settings.speedSource?.from==='manual'?[]:['unitInfo'])]){try{const m=await fetchPublic(kind,domain);msg.push(kind+': '+(typeof m==='string'?m:'OK'));}catch(e){msg.push(kind+': '+e.message);}}if(domain===S.settings.domain){offDataRender();$('offPublicStatus').textContent+=' · '+msg.join(' · ');}}finally{$('offFetch').disabled=false;}};
+$('offApplySpeed').onclick=()=>{const w=offWorld();if(!w)return;if(qrows().some(r=>!r.released&&r.status==='todo')){alert('Najpierw rozlicz aktywną kolejkę. Nie zmieniam prędkości w trakcie akcji.');return;}if(!confirm('Zastosować standardowe czasy marszu podzielone przez prędkość gry × jednostek? Zastąpi ręczne ustawienia.'))return;for(const [k,n] of Object.entries(def().settings.speed))S.settings.speed[k]=n/(w.speed*w.unitSpeed);S.settings.speedSource={domain:S.settings.domain,from:'manual',stamp:Date.now()};delete S.settings.speedPending;S.settings.loyaltyRegen=w.regen;all();};
 const offPrefIds=['offPts','offMor','offHours','offPopMin','offNeutral','offExclude','offFriends','offEnemies','offPlayersExcluded','offFrom','offTo','offClearN','offNight'];
 function offSavePrefs(keepChoice=false){S.offPrefs=Object.fromEntries(offPrefIds.map(id=>[id,$(id).type==='checkbox'?$(id).checked:$(id).value]));save();if(keepChoice){offDraft=null;$('offAccept').disabled=true;$('offPreview').textContent='Ustawiono nowe warunki – przelicz plan.';}else offInvalidate();}
 for(const id of offPrefIds){if(Object.hasOwn(S.offPrefs||{},id)){if($(id).type==='checkbox')$(id).checked=!!S.offPrefs[id];else $(id).value=S.offPrefs[id];}$(id).addEventListener('change',()=>offSavePrefs(['offFrom','offTo','offClearN','offNight'].includes(id)));}
@@ -937,7 +953,7 @@ function targetSafety(r,planning=false){
  if(!t.owner)return ['scout','clr','off','nob'].includes(r.kind)&&r.t.owner>0?'Cel nie jest już wioską gracza.':'';
  try{const c=offContext();c.excluded=new Set(readMap($('offExclude').value).map(coordKey));c.minPts=0;if(!offTarget(t,c))return 'Cel nie spełnia filtrów dyplomacji, morale lub blokady 10:1.';}catch(e){return e.message;}return '';
 }
-function offMarch(v,t,units,w){const slow=Math.max(0,...Object.keys(units).filter(k=>units[k]>0).map(k=>def().settings.speed[k]||0));return Math.round(dist(v,t)*slow*60/(w.speed*w.unitSpeed))*1000;}
+function offMarch(v,t,units,w){return travMs(v,t,units);} // jeden silnik czasu dla wszystkich zakładek (V4.39)
 function offScan(){const c=offContext(),src=S.villages.map(freeBatches),off=src.filter(v=>offPop({...v,u:v.base})>=c.minOff&&isOff({...v,u:v.base})),nob=src.filter(v=>v.u.snob>0);if(!off.length||!nob.length)throw Error('Brak wolnych OFF-ów lub szlachciców po rezerwacjach.');const out=[];for(const v of mapOwners){if(!v.owner)continue;const t=offTarget(v,c);if(!t)continue;const o=off.filter(s=>offMarch(s,t,Object.fromEntries(OFF.filter(k=>s.base[k]>0).map(k=>[k,s.base[k]])),c.w)<=c.h*3600000);const n=nob.filter(s=>dist(s,t)<=c.w.maxDist&&offMarch(s,t,{snob:1},c.w)<=c.h*3600000);if(!o.length||!n.length)continue;const closest=Math.min(...n.map(s=>dist(s,t)));out.push({...t,closest,offCount:o.length,nobCount:n.reduce((sum,s)=>sum+s.u.snob,0),score:t.pts*(t.morale/100)});}return out.sort((a,b)=>b.score-a.score||a.closest-b.closest).slice(0,100);}
 function offRender(){offDataRender();$('offTribes').textContent=offPublic.domain===S.settings.domain&&offPublic.allies?'Znane plemiona: '+[...offPublic.allies.values()].slice(0,70).map(a=>a.tag+' ('+a.id+')').join(', '):'';}
 $('offScan').onclick=()=>{try{offInvalidate();offSavePrefs();offCandidates=offScan();$('offMsg').textContent=offCandidates.length+' propozycji (maks. 100). Ranking punktów × szacunkowe morale; nie jest oceną obrony.';$('offResults').innerHTML=offCandidates.map((t,i)=>'<p><b>'+coordKey(t)+'</b> · '+t.pts+' pkt · '+esc(t.p.name)+' / '+esc(offPublic.allies.get(t.p.ally)?.tag||'bez plemienia')+' · morale ≥ '+Math.floor(t.morale)+'% (szac.) · '+t.closest.toFixed(1)+' pól · '+t.offCount+' OFF / '+t.nobCount+' szl. <button class="sec" data-off-select="'+i+'">Wybierz</button></p>').join('')||'Brak celów spełniających filtry.';}catch(e){$('offMsg').textContent=e.message;}};
@@ -946,7 +962,7 @@ function offNight(at,w){if(!$('offNight').checked||!w.nightStart)return false;co
 function offMakePlan(){const c=offContext(),t=offChoice&&offTarget(mapOwners.find(v=>v.id===offChoice.id)||{},c);if(!t)throw Error('Cel nie spełnia już warunków. Uruchom analizę.');if(!$('offScout').checked)throw Error('Najpierw sprawdź obronę i ochronę w grze.');const first=parseLocal($('offArr').value),from=$('offFrom').value,to=$('offTo').value,clearN=+$('offClearN').value;if(!(first>Date.now()&&Number.isInteger(clearN)&&clearN>=1&&clearN<=5))throw Error('Ustaw przyszły czas wejścia i liczbę OFF-ów.');const sources=S.villages.map(freeBatches),used=new Set(),rows=[],busy=queuedWindows();function allowed(s,units,eta,stock){const travel=offMarch(s,t,units,c.w),send=eta-travel;if(!travel||travel>c.h*3600000||sourceThreats(s,send).length||send<Date.now()+60000||offNight(eta,c.w)||nextExpSend(send,from,to)!==send||busy.some(a=>send>a.ready-10000&&send<a.end+10000)||rows.some(r=>Math.abs(r.start-send)<10000))return null;if(Object.entries(units).some(([k,n])=>n>(stock[k]||0)))return null;return {send,travel};}
 // Wybór pełnych OFF-ów według czasu marszu, bez automatycznego dzielenia.
 for(let i=0;i<clearN;i++){const eta=first-(clearN-i)*10000-20000,cand=[];for(const s of sources){if(used.has(s.id)||!isOff({...s,u:s.base})||offPop({...s,u:s.base})<c.minOff)continue;const units=Object.fromEntries(OFF.filter(k=>s.base[k]>0).map(k=>[k,s.base[k]])),a=allowed(s,units,eta,s.base);if(a)cand.push({s,units,...a});}cand.sort((a,b)=>a.travel-b.travel);const o=cand[0];if(!o)throw Error('Brak pełnego OFF-a w oknie wysyłki. Zmień moment wejścia.');used.add(o.s.id);rows.push(qrow({src:o.s,t,lead:o.units,w:['Obrona i siła OFF wymagają potwierdzenia w grze.']},o.send,o.send,eta,0,'clr'));}
-let sum=0;const need=100+(S.settings.strictLoyalty!==false?Math.max(1,Math.ceil(c.w.regen*120/3600)):0),consumed={};for(let i=0;i<10&&sum<need;i++){const eta=first+i*10000,cand=[];for(const s of sources){if(used.has(s.id)||dist(s,t)>c.w.maxDist)continue;const units={snob:1,axe:Number(S.settings.esc.axe)||20,light:Number(S.settings.esc.light)||20},travel=offMarch(s,t,units,c.w),send=eta-travel,stock={...s.base};for(const b of s.batches)if(b.at<=send)for(const k of U)stock[k]=(stock[k]||0)+(b.u[k]||0);for(const [k,n] of Object.entries(consumed[s.id]||{}))stock[k]=(stock[k]||0)-n;const a=allowed(s,units,eta,stock);if(a)cand.push({s,units,...a,drop:c.w.drop+(s.nb||0)+globalAt(eta)});}cand.sort((a,b)=>a.travel-b.travel||b.drop-a.drop);const o=cand[0];if(!o)throw Error('Brak szlachcica z eskortą w wymaganym oknie. Zmień moment wejścia lub liczbę OFF-ów.');const u=consumed[o.s.id]??={};for(const [k,n] of Object.entries(o.units))u[k]=(u[k]||0)+n;sum+=o.drop;rows.push({...qrow({src:o.s,t,lead:o.units,w:['Szacowane morale '+Math.floor(t.morale)+'%; sprawdź w grze.']},o.send,o.send,eta,o.drop,'nob'),returnEstimate:eta+o.travel});}if(sum<need)throw Error('Za małe minimalne zbicie poparcia.');const issue=checkReservations(rows);if(issue)throw Error(issue);return rows.sort((a,b)=>a.start-b.start);}
+let sum=0;const need=100+(S.settings.strictLoyalty!==false?Math.max(1,Math.ceil(c.w.regen*120/3600)):0),consumed={};for(let i=0;i<10&&sum<need;i++){const eta=first+i*10000,cand=[];for(const s of sources){if(used.has(s.id)||dist(s,t)>c.w.maxDist)continue;const units={snob:1,axe:Number(S.settings.esc.axe??20),light:Number(S.settings.esc.light??20)},travel=offMarch(s,t,units,c.w),send=eta-travel,stock={...s.base};for(const b of s.batches)if(b.at<=send)for(const k of U)stock[k]=(stock[k]||0)+(b.u[k]||0);for(const [k,n] of Object.entries(consumed[s.id]||{}))stock[k]=(stock[k]||0)-n;const a=allowed(s,units,eta,stock);if(a)cand.push({s,units,...a,drop:c.w.drop+(s.nb||0)+globalAt(eta)});}cand.sort((a,b)=>a.travel-b.travel||b.drop-a.drop);const o=cand[0];if(!o)throw Error('Brak szlachcica z eskortą w wymaganym oknie. Zmień moment wejścia lub liczbę OFF-ów.');const u=consumed[o.s.id]??={};for(const [k,n] of Object.entries(o.units))u[k]=(u[k]||0)+n;sum+=o.drop;rows.push({...qrow({src:o.s,t,lead:o.units,w:['Szacowane morale '+Math.floor(t.morale)+'%; sprawdź w grze.']},o.send,o.send,eta,o.drop,'nob'),returnEstimate:eta+o.travel});}if(sum<need)throw Error('Za małe minimalne zbicie poparcia.');const issue=checkReservations(rows);if(issue)throw Error(issue);return rows.sort((a,b)=>a.start-b.start);}
 $('offAutoTime').onclick=async()=>{const btn=$('offAutoTime');if(!offChoice||!$('offScout').checked){$('offPreview').textContent='Wybierz cel i potwierdź sprawdzenie obrony.';return;}btn.disabled=true;offDraft=null;$('offAccept').disabled=true;const choice=offChoice.id;try{offContext();const start=Math.ceil((Date.now()+120000)/900000)*900000;let found=false;for(let i=0;i<288;i++){if(offChoice?.id!==choice)throw Error('Zmieniono cel.');if(i%8===0){$('offPreview').textContent='Szukam terminu… '+i+'/288';await new Promise(r=>setTimeout(r,0));}const at=start+i*900000;$('offArr').value=localDate(at);try{offMakePlan();found=true;break;}catch(e){}}if(!found)throw Error('Brak wykonalnego terminu w najbliższych 72 godzinach (próba co 15 minut). Zmień warunki lub wybierz ręcznie.');$('offMake').click();}catch(e){$('offPreview').textContent=e.message;}finally{btn.disabled=false;}};
 $('offMake').onclick=()=>{offDraft=null;$('offAccept').disabled=true;try{offDraft=offMakePlan();$('offPreview').innerHTML='<p class="warn">Dokładne momenty wysyłki, bez bufora na opóźnienie. Sprawdź w grze.</p>'+offDraft.map(r=>'<p>'+fmtServer(r.start)+' · '+coordKey(r.src)+' → '+coordKey(r.t)+' · '+esc(comp(r.units))+' · wejście '+fmtServer(r.eta)+'</p>').join('');$('offAccept').disabled=false;}catch(e){$('offPreview').textContent=e.message;}};
 for(const id of ['offArr','offScout'])$(id).addEventListener('change',()=>{offDraft=null;$('offAccept').disabled=true;});
@@ -1049,8 +1065,9 @@ function mobileTroopInfo(html){
  const villages=[...table.querySelectorAll('.quickedit-vn[data-id]')];
  if(!name||!stamp||!units.length||units.some(u=>!U.includes(u))||new Set(units).size!==units.length||!villages.length)throw Error('Niepełny zapis MHT wojsk.');
  for(const v of villages){
-   const row=[...v.closest('tbody').querySelectorAll('tr')].find(r=>r.cells[0]?.textContent.trim()==='w wiosce');
+   const row=[...v.closest('tbody').querySelectorAll('tr')].find(r=>troopRowLabel(r)==='własne');
    const cells=[...(row?.querySelectorAll('td.unit-item')||[])];
+   if(!row&&[...v.closest('tbody').querySelectorAll('tr')].some(r=>troopRowLabel(r)))throw Error('MHT bez wiersza „własne” – zapisz zakładkę Wszystkie przeglądu Wojska.');
    if(!/^\d+$/.test(v.dataset.id)||cells.length!==units.length||cells.some(c=>!/^\d+$/.test(c.textContent.trim())))throw Error('Niepełny wiersz wojsk w MHT.');
  }
  return {key:'mobileTroops',name,domain:url.hostname,stamp,units,ids:villages.map(v=>+v.dataset.id),village:Number(url.searchParams.get('village'))};
@@ -1111,7 +1128,7 @@ function retakeSignature(t){return JSON.stringify(retakeNobles(t).map(a=>[a.at,!
 function retakeT(t){return Math.max(0,...retakeNobles(t).map(a=>a.at+(a.prec?0:999)));}
 function retakeWorld(){const w=offWorld();if(!w||!Number.isFinite(w.drop)||w.drop<=0||!Number.isFinite(w.maxDist)||w.maxDist<=0||!(w.retakeLoyalty>0))throw Error('Brak potwierdzonej mechaniki odbicia dla świata.');return w;}
 const retakeEscortWarning='W wiosce zostaje eskorta ostatniego szlachcica wroga (liczba nieznana). Warunek CK zakłada wsparcie z najbliższej obcej wioski.';
-function retakeReferenceSettings(){const unit=$('rtReference').value,reserve=Number($('rtReserve').value),w=offWorld(),speed=Number(def().settings.speed[unit])/(w?.speed*w?.unitSpeed);if(!['heavy','light'].includes(unit)||$('rtReserve').value.trim()===''||!Number.isFinite(reserve)||reserve<0||!Number.isFinite(reserve*60000)||!(speed>0&&Number.isFinite(speed)))throw Error('Ustaw poprawną jednostkę, prędkość marszu i nieujemny zapas (min).');return {unit,reserve,speed,label:unit==='heavy'?'CK':'LK'};}
+function retakeReferenceSettings(){const unit=$('rtReference').value,reserve=Number($('rtReserve').value),w=offWorld(),speed=Number(S.settings.speed[unit]);if(!['heavy','light'].includes(unit)||$('rtReserve').value.trim()===''||!Number.isFinite(reserve)||reserve<0||!Number.isFinite(reserve*60000)||!(speed>0&&Number.isFinite(speed)))throw Error('Ustaw poprawną jednostkę, prędkość marszu i nieujemny zapas (min).');return {unit,reserve,speed,label:unit==='heavy'?'CK':'LK'};}
 function retakeMapFresh(now){return mapOwners.length>0&&mapTimestamp>0&&now>=mapTimestamp&&now-mapTimestamp<3600000;}
 function retakePlayersFresh(now){const t=offPublic.stamps.players;return offPublic.domain===S.settings.domain&&Number.isFinite(t)&&t>0&&now>=t&&now-t<=86400000;}
 function retakeReference(v,now=Date.now()){
