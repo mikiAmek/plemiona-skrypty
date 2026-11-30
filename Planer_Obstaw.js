@@ -472,7 +472,10 @@
 		#${NS} .po-note{font-size:12px;line-height:1.4;margin:4px 0}
 		#${NS} .po-warn{color:#9d1e16;font-weight:bold} #${NS} .po-ok{color:#245b20;font-weight:bold}
 		#${NS} .po-box{border:1px solid #c1a264;background:#fff5da;padding:8px;margin:8px 0}
-		#${NS} h3{margin:0 0 4px} #${NS} details>summary{cursor:pointer;font-weight:bold;margin:6px 0}
+		#${NS} h3{margin:0 0 4px} #${NS} details>summary{cursor:pointer;font-weight:bold;margin:6px 0;min-height:28px}
+		#${NS} .po-sec{font-weight:bold;margin:12px 0 2px;padding-bottom:2px;border-bottom:1px solid #c1a264}
+		#${NS} .po-hint{display:block;font-weight:normal;font-size:11px;line-height:1.35;color:#6b5434;margin:2px 0}
+		#${NS} .po-check{margin:4px 0} #${NS} td input[type=number]{max-width:90px}
 		@media(max-width:560px){#${NS} .po-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 			#${NS} input,#${NS} select{font-size:16px} #${NS} .po-actions .btn{flex:1 1 45%}}
 	`));
@@ -495,11 +498,16 @@
 	mainBox.append(grid, modeInfo);
 	const settingsBox = el('details');
 	settingsBox.append(el('summary', 'Więcej ustawień'));
-	const advGrid = el('div', null, { class: 'po-grid' });
-	settingsBox.append(advGrid);
 	panel.append(mainBox, settingsBox);
+	const section = (title, hint) => {
+		settingsBox.append(el('div', title, { class: 'po-sec' }));
+		if (hint) { settingsBox.append(el('p', hint, { class: 'po-hint' })); }
+		const g = el('div', null, { class: 'po-grid' });
+		settingsBox.append(g);
+		return g;
+	};
 	const fields = {};
-	function field(key, label, type, value, options, parent) {
+	function field(key, label, type, value, options, parent, hint) {
 		const wrap = el('label', label, { class: 'po-field' });
 		let input;
 		if (type === 'select') {
@@ -512,71 +520,95 @@
 		input.value = value;
 		input.setAttribute('aria-label', label);
 		wrap.append(input);
+		if (hint) { wrap.append(el('span', hint, { class: 'po-hint' })); }
 		(parent || grid).append(wrap);
 		fields[key] = input;
 		return wrap;
 	}
-	const deffWrap = field('deff', 'Deff do wysłania', 'number', 6000);
-	const packsWrap = field('packs', 'Liczba paczek', 'number', 30);
-	const sizeWrap = field('packSize', 'Wielkość paczki (deff)', 'number', 200);
-	field('spy', 'Zwiadowcy', 'number', 100);
+	// Wartości domyślne (także dla „Przywróć domyślne”)
+	const DEFAULTS = { mode: 'deff', deff: 6000, packs: 30, spy: 100, limit: 500, minSend: 100, maxPct: 100, strategy: 'equal', balance: 'time', after: '', before: '' };
+	const DEFAULT_PACK = { spear: 100, sword: 100, archer: 0, heavy: 0, spy: 0 };
+
+	// Na wierzchu
+	const deffWrap = field('deff', 'Deff do wysłania', 'number', DEFAULTS.deff);
+	const packsWrap = field('packs', 'Liczba paczek', 'number', DEFAULTS.packs);
+	field('spy', 'Zwiadowcy', 'number', DEFAULTS.spy);
 	// „Maks.” stoi przy polu, które jest aktualnie używane (deff albo liczba paczek)
 	const maxBtn = el('button', 'Maks.', { type: 'button', class: 'btn', title: 'Wpisz tyle, ile mogą oddać wioski na stronie' });
-	const rowFor = wrap => { const r = el('div', null, { class: 'po-row' }); r.append(wrap.querySelector('input')); wrap.append(r); return r; };
+	const rowFor = wrap => { const input = wrap.querySelector('input'); const r = el('div', null, { class: 'po-row' }); input.replaceWith(r); r.append(input); return r; };
 	const deffRow = rowFor(deffWrap), packsRow = rowFor(packsWrap);
-	field('mode', 'Jak liczyć obstawę', 'select', 'deff', [['deff', 'Deff w jednostkach (zalecane)'], ['packs', 'Paczki deffa (liczba × wielkość)'], ['fixed', 'Paczki o stałym składzie']], advGrid);
-	field('limit', 'Maks. wiosek', 'number', 500, null, advGrid);
-	field('minSend', 'Min. deffa z jednej wioski', 'number', 100, null, advGrid);
-	field('maxPct', 'Maks. % wojsk z wioski', 'number', 100, null, advGrid);
-	field('minAvail', 'Pomiń wioski z deffem poniżej', 'number', 0, null, advGrid);
-	field('strategy', 'Wybór wiosek', 'select', 'equal', [['equal', 'Najwięcej wojsk (zalecane)'], ['near', 'Najbliższe'], ['far', 'Najdalsze'], ['least', 'Najmniej wojsk'], ['fast', 'Najszybsze']], advGrid);
-	field('balance', 'Rozkładaj straty', 'select', 'time', [['time', 'Koszt rekrutacji (zalecane)'], ['deff', 'Równy deff z wioski']], advGrid);
-	field('after', 'Dotarcie po (czas serwera)', 'datetime-local', '', null, advGrid);
-	field('before', 'Dotarcie przed (czas serwera)', 'datetime-local', '', null, advGrid);
 
+	// Więcej ustawień
+	const gMode = section('Skład');
+	field('mode', 'Skład obstawy', 'select', DEFAULTS.mode, [['deff', 'Dowolny'], ['fixed', 'Stały (paczki)']], gMode,
+		'Dowolny: wpisujesz deff, skrypt bierze to, co masz. Stały: np. paczki po 100 pik + 100 mieczy.');
+	const gVil = section('Wioski');
+	field('limit', 'Maks. wiosek', 'number', DEFAULTS.limit, null, gVil, 'Najwięcej wiosek, które wyślą wsparcie.');
+	field('minSend', 'Min. deffa z wioski', 'number', DEFAULTS.minSend, null, gVil, 'Ogranicza liczbę wiosek, np. 6000 deffa / 100 = najwyżej 60 wiosek (mniej rozkazów). 0 = bez tego.');
+	field('maxPct', 'Maks. % wojsk z wioski', 'number', DEFAULTS.maxPct, null, gVil, '100 = może oddać wszystko ponad „Zostaw w wiosce”.');
+	field('strategy', 'Które wioski', 'select', DEFAULTS.strategy, [['equal', 'Najwięcej wojsk'], ['near', 'Najbliższe'], ['far', 'Najdalsze'], ['fast', 'Najszybsze'], ['least', 'Najmniej wojsk']], gVil,
+		'Kolejność wyboru, gdy wiosek jest więcej niż limit.');
+	field('balance', 'Rozkład strat', 'select', DEFAULTS.balance, [['time', 'Koszt rekrutacji'], ['deff', 'Równy deff']], gVil,
+		'Koszt rekrutacji: miecz i łuk liczą się drożej niż pika, CK obciąża stajnię, nie koszary.');
+	const gTime = section('Czas dotarcia', 'Opcjonalnie. Puste pola = bez ograniczeń. Czas serwera.');
+	field('after', 'Najwcześniej', 'datetime-local', '', null, gTime);
+	field('before', 'Najpóźniej', 'datetime-local', '', null, gTime);
+
+	settingsBox.append(el('div', 'Jednostki', { class: 'po-sec' }));
 	const ut = el('table', null, { class: 'vis' });
 	const utWrap = el('div', null, { class: 'po-scroll' });
 	utWrap.append(ut);
 	settingsBox.append(utWrap);
+	settingsBox.append(el('p', 'Liczy się jako: ile deffa daje jedna sztuka (CK = 4). Zostaw w wiosce: tyle sztuk nie wyjdzie z żadnej wioski.', { class: 'po-hint' }));
 	const uh = el('tr');
-	['Jednostka', 'Użyj', 'W paczce', 'Przelicznik', 'Rezerwa'].forEach(s => uh.append(el('th', s)));
+	['Jednostka', 'Wysyłaj', 'W paczce', 'Liczy się jako', 'Zostaw w wiosce'].forEach(t => uh.append(el('th', t)));
 	ut.append(uh);
 	const uf = {};
-	const DEFAULT_PACK = { spear: 100, sword: 100, archer: 0, heavy: 0, spy: 0 };
 	const pkHead = uh.children[2];
 	for (const u of model.units) {
 		const tr = el('tr');
 		tr.append(el('td', LABEL[u]));
-		const en = el('input', null, { type: 'checkbox' }); en.checked = true;
-		const pk = el('input', null, { type: 'number', min: '0', step: '1' }); pk.value = DEFAULT_PACK[u];
-		const wt = el('input', null, { type: 'number', min: '0', max: '100', step: '1' }); wt.value = WEIGHT[u];
-		const re = el('input', null, { type: 'number', min: '0', step: '1' }); re.value = 0;
-		if (u === 'spy') { pk.disabled = true; pk.value = ''; wt.disabled = true; }
-		for (const i of [en, pk, wt, re]) { const td = el('td'); td.append(i); tr.append(td); }
-		pk.setAttribute('aria-label', LABEL[u] + ' w paczce');
+		const en = el('input', null, { type: 'checkbox', 'aria-label': `${LABEL[u]} – wysyłaj` }); en.checked = true;
+		const pk = el('input', null, { type: 'number', min: '0', step: '1', 'aria-label': `${LABEL[u]} w paczce` }); pk.value = DEFAULT_PACK[u];
+		const wt = el('input', null, { type: 'number', min: '0', max: '100', step: '1', 'aria-label': `${LABEL[u]} – liczy się jako` }); wt.value = WEIGHT[u];
+		const re = el('input', null, { type: 'number', min: '0', step: '1', 'aria-label': `${LABEL[u]} – zostaw w wiosce` }); re.value = 0;
+		const cells = [en, pk, wt, re].map(i => { const td = el('td'); td.append(i); return td; });
+		if (u === 'spy') {
+			// zwiad nie liczy się do deffa: zamiast pól „—”
+			cells[1].replaceChildren(el('span', '—')); cells[2].replaceChildren(el('span', '—'));
+		}
+		tr.append(...cells);
 		ut.append(tr);
-		uf[u] = { en, pk, wt, re };
+		uf[u] = { en, pk, wt, re, pkCell: cells[1] };
 	}
+
+	settingsBox.append(el('div', 'Wysyłanie', { class: 'po-sec' }));
 	const checks = el('div', null, { class: 'po-note' });
-	const check = (label, on) => {
+	const check = (label, on, hint) => {
 		const box = el('input', null, { type: 'checkbox' }); box.checked = on;
 		const l = el('label'); l.append(box, document.createTextNode(' ' + label));
-		checks.append(l, el('br'));
+		const wrap = el('div', null, { class: 'po-check' });
+		wrap.append(l);
+		if (hint) { wrap.append(el('div', hint, { class: 'po-hint' })); }
+		checks.append(wrap);
 		return box;
 	};
-	const split = check('Rozdziel według prędkości (piki+łuki / miecze / CK; zwiad dołącza do rozkazu)', true);
+	const split = check('Osobne partie według prędkości', true, 'Piki + łuki, miecze i CK idą osobno, każda w swoim tempie. Zwiad dołącza do rozkazu. Wyłączone: jeden rozkaz w tempie najwolniejszej jednostki.');
 	const fillShort = check('Brak jednostki z paczki uzupełnij innym deffem', false);
 	const beta = String(gd.world) === 'zz1' && /(^|\.)beta\.tribalwars\.net$/i.test(location.hostname);
 	const autoAll = el('input', null, { type: 'checkbox' });
 	if (beta) {
 		const l = el('label');
 		l.append(autoAll, document.createTextNode(' Beta zz1: „Wybierz wszystkie” + wpis jednym kliknięciem (eksperyment, wymaga zgody administracji)'));
-		checks.append(l, el('br'));
+		const wrap = el('div', null, { class: 'po-check' });
+		wrap.append(l);
+		checks.append(wrap);
 	}
 	settingsBox.append(checks);
+	settingsBox.append(el('div', 'Strona', { class: 'po-sec' }));
+	settingsBox.append(el('p', 'Plan obejmuje tylko wioski widoczne na tej stronie. Ustaw 1000 wiosek na stronę; przy większej liczbie wybierz w grze grupę.', { class: 'po-hint' }));
 	const sizeRow = el('div', null, { class: 'po-actions' });
 	settingsBox.append(sizeRow);
-	settingsBox.append(el('p', 'Plan obejmuje tylko wioski widoczne na tej stronie. Ustaw w grze 1000 wiosek na stronę; przy większej liczbie wybierz grupę ręcznie.', { class: 'po-note' }));
 
 	const actions = el('div', null, { class: 'po-actions' });
 	const askBox = el('div', null, { class: 'po-box', hidden: '' });
@@ -603,10 +635,10 @@
 	}
 
 	// ---------- Ustawienia: zapis/odczyt ----------
-	const FIELD_KEYS = ['mode', 'packs', 'packSize', 'deff', 'spy', 'limit', 'minSend', 'maxPct', 'minAvail', 'strategy', 'balance'];
+	const FIELD_KEYS = ['mode', 'packs', 'deff', 'spy', 'limit', 'minSend', 'maxPct', 'strategy', 'balance'];
 	function savePrefs() {
 		const saved = {
-			v: 3,
+			v: 4,
 			fields: Object.fromEntries(FIELD_KEYS.map(k => [k, fields[k].value])),
 			split: split.checked, fillShort: fillShort.checked, autoAll: beta && autoAll.checked,
 			units: Object.fromEntries(model.units.map(u => [u, { enabled: uf[u].en.checked, pack: uf[u].pk.value, weight: uf[u].wt.value, reserve: uf[u].re.value }]))
@@ -616,16 +648,16 @@
 	(function loadPrefs() {
 		const s = readJson(prefKey);
 		if (!s) { return; }
-		const f = s.fields || {};
-		// Starsze wersje: „paczki” zamieniamy na jedno pole deffa (liczba × wielkość; V1.4.0 – × 200).
-		if (s.v !== 3 && f.mode === 'packs') {
+		const f = { ...(s.fields || {}) };
+		// Starsze wersje: „paczki” (liczba × wielkość deffa; w pierwszej V1.4.0 stały skład) → jedno pole deffa.
+		if (f.mode === 'packs') {
 			const size = s.v === 2 ? 200 : Number(f.packSize) || 200;
 			f.deff = String((Number(f.packs) || 0) * size);
 			f.mode = 'deff';
+			if (s.v === 2) { delete f.packs; }
 		}
-		if (!['packs', 'deff', 'fixed'].includes(f.mode)) { delete f.mode; }
-		for (const k of FIELD_KEYS) { if (f[k] != null && f[k] !== '') { fields[k].value = String(f[k]); } }
-		if (!fields.mode.value) { fields.mode.value = 'packs'; }
+		if (!['deff', 'fixed'].includes(f.mode)) { delete f.mode; }
+		for (const k of FIELD_KEYS) { if (f[k] != null && f[k] !== '' && [...(fields[k].options || [{ value: f[k] }])].some(o => o.value === String(f[k]))) { fields[k].value = String(f[k]); } }
 		if (typeof s.split === 'boolean') { split.checked = s.split; }
 		if (typeof s.fillShort === 'boolean') { fillShort.checked = s.fillShort; }
 		autoAll.checked = beta && !!s.autoAll;
@@ -642,27 +674,23 @@
 	})();
 
 	function updateModeInfo() {
-		const mode = fields.mode.value;
-		const packs = mode === 'fixed';
-		packsWrap.hidden = mode === 'deff';
-		(mode === 'deff' ? deffRow : packsRow).append(maxBtn);
-		sizeWrap.hidden = mode !== 'packs';
-		deffWrap.hidden = mode !== 'deff';
-		fillShort.parentElement.hidden = !packs;
+		const packs = fields.mode.value === 'fixed';
+		packsWrap.hidden = !packs;
+		deffWrap.hidden = packs;
+		const host = packs ? packsRow : deffRow;
+		if (maxBtn.parentElement !== host) { host.append(maxBtn); } // bez ruszania w trakcie dotknięcia
+		fillShort.closest('.po-check').hidden = !packs;
 		pkHead.hidden = !packs;
-		for (const u of model.units) { uf[u].pk.parentElement.hidden = !packs; }
-		if (mode === 'packs') {
-			const n = Number(fields.packs.value) || 0, size = Number(fields.packSize.value) || 0;
-			modeInfo.textContent = `Cel: ${fmt(n * size)} deffa (${fmt(n)} × ${fmt(size)}). Skład z wojsk dostępnych w wioskach.`;
-		} else if (packs) {
+		for (const u of model.units) { uf[u].pkCell.hidden = !packs; }
+		if (packs) {
 			const per = model.units.filter(u => u !== 'spy' && Number(uf[u].pk.value) > 0);
 			const n = Number(fields.packs.value) || 0;
 			modeInfo.textContent = per.length
 				? `Cel: ${per.map(u => `${fmt(n * Number(uf[u].pk.value))} ${LABEL[u].toLowerCase()}`).join(' + ')} (${fmt(n)} × ${per.map(u => `${uf[u].pk.value} ${LABEL[u].toLowerCase()}`).join(' + ')}).`
-				: 'Wpisz skład paczki w tabeli jednostek (kolumna „W paczce”).';
+				: 'Wpisz skład paczki: Więcej ustawień → Jednostki → „W paczce”.';
 		} else {
 			const d = Number(fields.deff.value) || 0;
-			modeInfo.textContent = `Cel: ${fmt(d)} deffa = ${fmt(Math.floor(d / 200))} paczek po 200. Pika, miecz, łuk = 1, CK = 4. Skład z wojsk dostępnych w wioskach.`;
+			modeInfo.textContent = `${fmt(d)} deffa = ${fmt(Math.floor(d / 200))} paczek po 200 (pika, miecz, łuk = 1, CK = 4). Skład z wojsk dostępnych w wioskach.`;
 		}
 	}
 	updateModeInfo();
@@ -690,15 +718,14 @@
 		const o = {
 			now: t, after, before,
 			// silnik: 'packs' = stały skład; paczki deffa i deff łącznie liczone jako deff
-			uiMode: ['packs', 'deff', 'fixed'].includes(fields.mode.value) ? fields.mode.value : 'packs',
+			uiMode: fields.mode.value === 'fixed' ? 'fixed' : 'deff',
 			packs: integer(fields.packs, 'liczba paczek', 100000),
-			packSize: integer(fields.packSize, 'wielkość paczki', 1e6),
 			deff: integer(fields.deff, 'deff'),
 			spy: integer(fields.spy, 'zwiadowcy'),
 			limit: integer(fields.limit, 'maks. wiosek', 1000),
 			minSend: integer(fields.minSend, 'min. deffa z wioski'),
 			maxPct: integer(fields.maxPct, 'maks. % wojsk', 100),
-			minAvail: integer(fields.minAvail, 'pomiń wioski poniżej'),
+			minAvail: 0,
 			strategy: fields.strategy.value, balance: fields.balance.value,
 			split: split.checked, fillShort: fillShort.checked,
 			weights: { ...WEIGHT }, pack: zeros(), reserve: zeros(), enabled: {}
@@ -714,7 +741,6 @@
 		if (!o.limit) { throw Error('Maks. wiosek musi być większe od 0.'); }
 		if (!o.maxPct) { throw Error('Maks. % wojsk musi być większe od 0.'); }
 		o.mode = o.uiMode === 'fixed' ? 'packs' : 'deff';
-		if (o.uiMode === 'packs') { o.deff = o.packs * o.packSize; }
 		const wantDeff = o.mode === 'packs' ? o.packs * DEF.reduce((a, u) => a + o.pack[u] * o.weights[u], 0) : o.deff;
 		if (!wantDeff && !o.spy) { throw Error(o.uiMode === 'fixed' ? 'Podaj liczbę paczek i skład paczki (kolumna „W paczce”).' : 'Podaj deff lub zwiad.'); }
 		return o;
@@ -886,6 +912,7 @@
 	};
 	function render() {
 		output.replaceChildren();
+		delBtn.hidden = !state;
 		if (!state) { return; }
 		const p = state.plan, o = state.opts;
 		const sent = sentTotals();
@@ -1066,7 +1093,7 @@
 		}
 		generate(null);
 	}, 'po-main');
-	button(actions, 'Usuń plan', () => {
+	const delBtn = button(actions, 'Usuń plan', () => {
 		if (!state) { msg('Brak zapisanego planu.'); return; }
 		ask('Usunąć zapisany plan? Nie zmienia to żadnych rozkazów w grze.', [
 			['Usuń', () => { try { saveState(null); filledHere = false; render(); msg('Usunięto plan.'); } catch (e) { msg(e.message, true); } }],
@@ -1074,6 +1101,15 @@
 		]);
 	});
 	button(actions, 'Zamknij', () => panel.remove());
+	button(sizeRow, 'Przywróć domyślne', () => {
+		for (const [k, v] of Object.entries(DEFAULTS)) { fields[k].value = String(v); }
+		split.checked = true; fillShort.checked = false; autoAll.checked = false;
+		for (const u of model.units) {
+			uf[u].en.checked = true; uf[u].pk.value = DEFAULT_PACK[u]; uf[u].wt.value = WEIGHT[u]; uf[u].re.value = 0;
+		}
+		updateModeInfo(); savePrefs();
+		msg('Przywrócono ustawienia domyślne.');
+	});
 	button(sizeRow, 'Ustaw 1000 wiosek na stronę', () => {
 		const input = document.querySelector('#change_pagesize input[name="page_size"]');
 		if (!input || input.disabled || input.readOnly) { throw Error('Nie znalazłem pola liczby wiosek na stronę.'); }
@@ -1091,21 +1127,17 @@
 				n = maxPacks(model.rows, o);
 			} else {
 				// Suma deffa, który wioski mogą oddać (te same filtry co plan, bez min. z wioski)
-				const total = model.rows.map(r => deffOf(capsOf(r, o), o.weights)).filter(d => d > 0 && d >= o.minAvail)
+				const total = model.rows.map(r => deffOf(capsOf(r, o), o.weights)).filter(d => d > 0 && d >= o.minSend)
 					.sort((a, b) => b - a).slice(0, o.limit).reduce((a, b) => a + b, 0);
-				if (o.uiMode === 'deff') {
-					fields.deff.value = String(total);
-					updateModeInfo(); savePrefs();
-					msg(`Wioski na stronie mogą oddać ${fmt(total)} deffa (z uwzględnieniem rezerw, okna dotarcia i limitu wiosek).`);
-					return;
-				}
-				if (!o.packSize) { throw Error('Podaj wielkość paczki.'); }
-				n = Math.floor(total / o.packSize);
+				fields.deff.value = String(total);
+				updateModeInfo(); savePrefs();
+				msg(`Wioski na stronie mogą oddać ${fmt(total)} deffa (po odjęciu „Zostaw w wiosce”, z limitami wiosek i czasem dotarcia).`);
+				return;
 			}
 			fields.packs.value = String(n);
 			updateModeInfo();
 			savePrefs();
-			msg(`Wojska na stronie wystarczą na ${fmt(n)} paczek (z uwzględnieniem rezerw, okna dotarcia i limitu wiosek).`);
+			msg(`Wojska na stronie wystarczą na ${fmt(n)} paczek (po odjęciu „Zostaw w wiosce”, z limitami wiosek i czasem dotarcia).`);
 		} catch (e) { msg(e.message, true); }
 	});
 
