@@ -547,7 +547,7 @@
 	field('minSend', 'Min. deffa z wioski', 'number', DEFAULTS.minSend, null, gVil, 'Ogranicza liczbę wiosek, np. 6000 deffa / 100 = najwyżej 60 wiosek (mniej rozkazów). 0 = bez tego.');
 	field('maxPct', 'Maks. % wojsk z wioski', 'number', DEFAULTS.maxPct, null, gVil, '100 = może oddać wszystko ponad „Zostaw w wiosce”.');
 	field('strategy', 'Które wioski', 'select', DEFAULTS.strategy, [['equal', 'Najwięcej wojsk'], ['near', 'Najbliższe'], ['far', 'Najdalsze'], ['fast', 'Najszybsze'], ['least', 'Najmniej wojsk']], gVil,
-		'Ważne tylko, gdy wiosek z wojskiem jest więcej, niż może wysłać (Maks. wiosek albo deff / Min. deffa). Wtedy te wysyłają, reszta czeka. Gdy jest mniej – wysyłają wszystkie.');
+		'Które wysłać, gdy wiosek jest za dużo. Gdy jest mało, wysyłają wszystkie.');
 	const gTime = section('Czas dotarcia', 'Opcjonalnie. Puste pola = bez ograniczeń. Czas serwera.');
 	field('after', 'Najwcześniej', 'datetime-local', '', null, gTime);
 	field('before', 'Najpóźniej', 'datetime-local', '', null, gTime);
