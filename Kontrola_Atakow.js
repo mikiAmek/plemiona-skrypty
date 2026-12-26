@@ -1,5 +1,5 @@
 /*
- * Kontrola Ataków v1.1.3
+ * Kontrola Ataków v1.1.4
  * Autor: Mavionis
  *
  * Dla lidera plemienia: zbiera ataki, które gracze sami udostępnili (Ustawienia > Dzielenie się komendami),
@@ -19,7 +19,7 @@
 	'use strict';
 
 	const NAME = 'Kontrola Ataków';
-	const VERSION = 'v1.1.3';
+	const VERSION = 'v1.1.4';
 	const SCHEMA = 'nexus-attack-check-v1';
 	const NS = 'KontrolaAtakow';
 
@@ -84,10 +84,8 @@
 			const hasIcon = name => images.some(src => src.includes(`/command/${name}.`));
 			const size = images.map(src => (src.match(/attack_(small|medium|large)\b/) || [])[1]).find(Boolean) || null;
 			const label = clean((row.querySelector('.quickedit-label') || row).textContent);
-			const link = row.querySelector('a[href*="info_command"]');
-			// udostępniony rozkaz ma link „type=other” i ikonę „commandicon-ally”; bez obu to rozkaz własny (etykieta bez gracza)
-			const shared = (!!link && /[?&]type=other\b/.test(link.getAttribute('href'))) || !!row.querySelector('.commandicon-ally');
-			const own = !shared;
+			// link ma „type=other” także przy własnych rozkazach; własny ma ikonkę zmiany nazwy i nie ma ikony plemiennej
+			const own = !!row.querySelector('.rename-icon') && !row.querySelector('.commandicon-ally');
 			const ms = row.querySelector('td .small');
 			commands.push({
 				id: Number(icon.dataset.commandId), own, label, size,
