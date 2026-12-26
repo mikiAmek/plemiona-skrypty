@@ -1,5 +1,5 @@
 /*
- * Kontrola Ataków v1.1.2
+ * Kontrola Ataków v1.1.3
  * Autor: Mavionis
  *
  * Dla lidera plemienia: zbiera ataki, które gracze sami udostępnili (Ustawienia > Dzielenie się komendami),
@@ -19,7 +19,7 @@
 	'use strict';
 
 	const NAME = 'Kontrola Ataków';
-	const VERSION = 'v1.1.2';
+	const VERSION = 'v1.1.3';
 	const SCHEMA = 'nexus-attack-check-v1';
 	const NS = 'KontrolaAtakow';
 
@@ -85,13 +85,15 @@
 			const size = images.map(src => (src.match(/attack_(small|medium|large)\b/) || [])[1]).find(Boolean) || null;
 			const label = clean((row.querySelector('.quickedit-label') || row).textContent);
 			const link = row.querySelector('a[href*="info_command"]');
-			const own = !!link && /[?&]type=own\b/.test(link.getAttribute('href'));
+			// udostępniony rozkaz ma link „type=other” i ikonę „commandicon-ally”; bez obu to rozkaz własny (etykieta bez gracza)
+			const shared = (!!link && /[?&]type=other\b/.test(link.getAttribute('href'))) || !!row.querySelector('.commandicon-ally');
+			const own = !shared;
 			const ms = row.querySelector('td .small');
 			commands.push({
 				id: Number(icon.dataset.commandId), own, label, size,
 				noble: hasIcon('snob'), spy: hasIcon('spy'), knight: hasIcon('knight'),
 				arrival: Number(timer.dataset.endtime) * 1000 + (ms ? parseInt(ms.textContent, 10) || 0 : 0),
-				player: null, origin: null, originId: null, units: null, catapultTarget: null, details: false
+				player: own ? game_data.player.name : null, origin: null, originId: null, units: null, catapultTarget: null, details: false
 			});
 		});
 		const total = Number(box.dataset.commands);
@@ -138,7 +140,7 @@
 
 	const rowHtml = (t, c) => `<tr>
 			<td>${t.coord}</td>
-			<td>${esc(c.origin ? `${c.player || '?'} (${c.origin})` : c.label)}</td>
+			<td>${esc(c.origin ? `${c.player || '?'} (${c.origin})` : c.own ? `${c.player}: ${c.label}` : c.label)}</td>
 			<td>${sizeText(c)}</td>
 			<td>${formatTime(c.arrival + serverOffset())}</td>
 			<td>${unitsCell(c)}</td>
