@@ -1,5 +1,5 @@
 /*
- * Kontrola Ataków v1.3.1
+ * Kontrola Ataków v1.3.3
  * Autor: Mavionis
  *
  * Dla lidera plemienia: zbiera ataki, które gracze sami udostępnili (Ustawienia > Dzielenie się komendami),
@@ -20,7 +20,7 @@
 	'use strict';
 
 	const NAME = 'Kontrola Ataków';
-	const VERSION = 'v1.3.1';
+	const VERSION = 'v1.3.3';
 	const SCHEMA = 'nexus-attack-check-v1';
 	const NS = 'KontrolaAtakow';
 
@@ -93,12 +93,29 @@
 		return { arrival: seconds * 1000 + (ms ? Number(ms[1]) : 0), msKnown: !!ms };
 	}
 
+	// Współrzędne tylko z pola informacji o wiosce (para „nazwa | wartość”: td – komputer, span – aplikacja).
+	// Nie szukamy ich w całej stronie, bo gracz może tak nazwać rozkaz albo wpisać je w notatce.
+	function villageCoord(root) {
+		const isCoord = text => /^\d{1,3}\|\d{1,3}$/.test(text);
+		const read = box => [...box.querySelectorAll('tr > td:nth-child(2):last-child, div > span:nth-child(2):last-child')].map(el => el.textContent.trim()).filter(isCoord);
+		const blocks = [...root.querySelectorAll('#content_value table.vis, #content_value .mobileKeyValue')].filter(el => !el.closest('#commands_outgoings'));
+		// blok informacji o wiosce ma w nagłówku ikonę wioski; współrzędne stoją w nim przed graczem i plemieniem
+		const main = blocks.find(el => el.querySelector('th .icon.header.village, h3 .icon.header.village'));
+		if (main) { return read(main)[0] || null; }
+		// bez takiego nagłówka ufamy tylko jednoznacznej wartości
+		const found = [...new Set(blocks.flatMap(read))];
+		return found.length === 1 ? found[0] : null;
+	}
+
+	// Zegar gry stoi za całą treścią, więc jego obecność znaczy, że strona doszła w całości (DOMParser sam domyka urwane znaczniki).
+	const isComplete = doc => !!doc.querySelector('#serverTime');
+
 	function readCommands(doc, target) {
 		const info = doc.querySelector('#content_value');
-		// Współrzędne (td – komputer, span – aplikacja) i ID potwierdzają wioskę, a zegar gry pod treścią – że strona doszła w całości.
+		// Współrzędne i ID potwierdzają wioskę, a isComplete – że strona doszła w całości.
 		// Bez tego strona błędu albo urwana odpowiedź wyglądałaby jak „brak ataków”.
-		const isTarget = info && doc.querySelector('#serverTime')
-			&& [...info.querySelectorAll('td, span')].some(el => el.textContent.trim() === target.coord)
+		const isTarget = info && isComplete(doc)
+			&& villageCoord(doc) === target.coord
 			&& [...info.querySelectorAll('script')].some(el => new RegExp(`VillageInfo\\.village_id\\s*=\\s*${target.id}\\b`).test(el.textContent));
 		if (!isTarget) { throw `gra nie pokazała pełnej strony wioski ${target.coord}. Sprawdź ID i spróbuj ponownie.`; }
 		const box = info.querySelector('#commands_outgoings');
@@ -149,6 +166,7 @@
 
 	// Zwraca tylko to, co udało się odczytać; rozkaz zmieniamy dopiero po odczycie całej strony.
 	function readDetails(doc, command, target) {
+		if (!isComplete(doc)) { throw 'strona rozkazu nie doszła w całości. Kliknij „Wojska” jeszcze raz.'; }
 		const title = doc.querySelector('#content_value #quickedit-rename');
 		const table = title && title.closest('table');
 		const anchors = table ? table.querySelectorAll('.village_anchor') : [];
@@ -165,18 +183,27 @@
 		const cells = [...doc.querySelectorAll('#content_value td[class*="unit-item-"]')];
 		if (cells.length) {
 			const sentOnly = !cells.some(td => td.dataset.unitCount !== undefined);
+			const worldUnits = (game_data.units || []).filter(name => name !== 'militia');
+			// każda ikona jednostki w tabeli musi mieć swoją liczbę
+			const pictured = [...cells[0].closest('table').querySelectorAll('img[src*="/unit/unit_"]')].map(img => img.getAttribute('src').match(/unit_([a-z]+)/)[1]);
+			const listed = cells.map(td => td.className.match(/unit-item-(\w+)/)[1]);
+			const paired = [...pictured].sort().join() === [...listed].sort().join() && new Set(listed).size === listed.length;
+			// ikony z listy ataków, zawsze w pierwotnej postaci (reconcile zmienia tylko flagi, nie command.icons)
+			const announced = [['noble', 'snob'], ['spy', 'spy'], ['knight', 'knight']].filter(([flag]) => command.icons[flag]).map(([, unit]) => unit);
 			result.units = {};
-			if (sentOnly) { (game_data.units || []).filter(name => name !== 'militia').forEach(name => { result.units[name] = 0; }); }
-			cells.forEach(td => {
-				const name = (td.className.match(/unit-item-(\w+)/) || [])[1];
+			// aplikacja pomija jednostki, których nie wysłano – stąd 0
+			if (sentOnly) { worldUnits.forEach(name => { result.units[name] = 0; }); }
+			// zapowiedziana ikoną, ale bez liczby = nieznana, nie 0
+			[...pictured, ...announced].forEach(name => { result.units[name] = null; });
+			cells.forEach((td, i) => {
 				const count = td.dataset.unitCount !== undefined ? td.dataset.unitCount : td.textContent.trim();
 				// dopuszczamy tylko pełne liczby, też z separatorem tysięcy; skrót typu „1K” zostaje nieznany
-				if (name) { result.units[name] = /^(\d+|\d{1,3}([.,\s]\d{3})+)$/.test(count) ? Number(count.replace(/\D/g, '')) : null; }
+				result.units[listed[i]] = /^(\d+|\d{1,3}([.,\s]\d{3})+)$/.test(count) ? Number(count.replace(/\D/g, '')) : null;
 			});
 			const counts = Object.values(result.units);
-			const complete = 'snob' in result.units && counts.every(Number.isInteger) && counts.some(n => n > 0)
-				// ikony z listy ataków muszą się zgadzać z wojskami, inaczej strona jest niepełna
-				&& (!command.noble || result.units.snob > 0) && (!command.spy || result.units.spy > 0);
+			const complete = paired && 'snob' in result.units && worldUnits.every(name => name in result.units)
+				&& counts.every(Number.isInteger) && counts.some(n => n > 0)
+				&& announced.every(name => result.units[name] > 0);
 			result.details = complete ? 'ok' : 'partial';
 			// gdy atak ma katapulty, gra dodaje pod wioską docelową trzeci wiersz z ich celem (nazwa w języku gry)
 			const targetRow = anchors[1].closest('tr');
@@ -295,8 +322,8 @@
 	function currentVillage() {
 		const id = new URLSearchParams(location.search).get('id');
 		if (game_data.screen !== 'info_village' || !/^\d+$/.test(id || '')) { return ''; }
-		const cell = $('#content_value').find('td, span').filter(function () { return /^\d{1,3}\|\d{1,3}$/.test($(this).text().trim()); }).first();
-		return cell.length ? `${cell.text().trim()};${id}` : '';
+		const coord = villageCoord(document);
+		return coord ? `${coord};${id}` : '';
 	}
 
 	function render() {
@@ -328,6 +355,8 @@
 				</div>
 			</div>`);
 
+		// zgoda na utratę danych dotyczy tylko listy, przy której padło ostrzeżenie
+		$(`#${NS}_list`).on('input', () => { state.confirmed = null; });
 		$(`#${NS}_load`).on('click', () => run(loadTargets));
 		$(`#${NS}_next`).on('click', () => run(() => checkTarget(nextTarget())));
 		$(`#${NS}_copy`).on('click', () => run(copyData));
@@ -391,6 +420,7 @@
 		const merged = targets.map(t => old.get(`${t.coord};${t.id}`) || t);
 		const lost = [...state.uncopied].filter(t => !merged.includes(t));
 		if (lost.length && !confirmTwice('list:' + text)) { throw `nowa lista usunie nieskopiowane dane z ${lost.length} celów. Skopiuj je albo kliknij „Ustaw cele” jeszcze raz.`; }
+		state.confirmed = null;
 		state.targets = merged;
 		state.invalidLines = errors.length;
 		lost.forEach(t => state.uncopied.delete(t));
