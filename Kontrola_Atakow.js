@@ -1,5 +1,5 @@
 /*
- * Kontrola Ataków v1.2.2
+ * Kontrola Ataków v1.3.0
  * Autor: Mavionis
  *
  * Dla lidera plemienia: zbiera ataki, które gracze sami udostępnili (Ustawienia > Dzielenie się komendami),
@@ -20,7 +20,7 @@
 	'use strict';
 
 	const NAME = 'Kontrola Ataków';
-	const VERSION = 'v1.2.2';
+	const VERSION = 'v1.3.0';
 	const SCHEMA = 'nexus-attack-check-v1';
 	const NS = 'KontrolaAtakow';
 
@@ -95,9 +95,10 @@
 
 	function readCommands(doc, target) {
 		const info = doc.querySelector('#content_value');
-		// Współrzędne i ID na końcu strony potwierdzają, że to pełna strona tej wioski.
+		// Współrzędne (td – komputer, span – aplikacja) i ID potwierdzają wioskę, a zegar gry pod treścią – że strona doszła w całości.
 		// Bez tego strona błędu albo urwana odpowiedź wyglądałaby jak „brak ataków”.
-		const isTarget = info && [...info.querySelectorAll('td')].some(td => td.textContent.trim() === target.coord)
+		const isTarget = info && doc.querySelector('#serverTime')
+			&& [...info.querySelectorAll('td, span')].some(el => el.textContent.trim() === target.coord)
 			&& [...info.querySelectorAll('script')].some(el => new RegExp(`VillageInfo\\.village_id\\s*=\\s*${target.id}\\b`).test(el.textContent));
 		if (!isTarget) { throw `gra nie pokazała pełnej strony wioski ${target.coord}. Sprawdź ID i spróbuj ponownie.`; }
 		const box = info.querySelector('#commands_outgoings');
@@ -211,7 +212,16 @@
 		#${NS} .ka-large .ka-kind{font-weight:bold}
 		#${NS} .ka-units{display:flex;flex-wrap:wrap;gap:2px 10px}
 		#${NS} .ka-units span{white-space:nowrap}
-		#${NS} img{vertical-align:middle}`;
+		#${NS} img{vertical-align:middle}
+		@media (max-width:600px){
+			#${NS} .ka-next{flex:1 1 100%;padding:10px}
+			#${NS} .ka-target table,#${NS} .ka-target tbody{display:block}
+			#${NS} .ka-target tr{display:flex;flex-wrap:wrap;gap:2px 10px;padding:6px 8px;border-top:1px solid #ecdcb0}
+			#${NS} .ka-target td{padding:0;border:0;background:none;width:auto}
+			#${NS} .ka-target .ka-kind{flex:1}
+			#${NS} .ka-target .ka-who,#${NS} .ka-target .ka-troops{flex:1 1 100%}
+			#${NS} .ka-details{display:inline-block;padding:4px 0}
+		}`;
 
 	function kindHtml(c) {
 		const size = c.size ? `${icon('command/attack_' + c.size, SIZES[c.size] + ' atak')} ${SIZES[c.size]}` : '?';
@@ -235,7 +245,7 @@
 			<td class="ka-kind">${kindHtml(c)}</td>
 			<td class="ka-who">${esc(c.origin ? `${c.player || '?'} (${c.origin})` : c.own ? `${c.player}: ${c.label}` : c.label)}</td>
 			<td class="ka-time">${formatArrival(c)}</td>
-			<td>${unitsHtml(c)}</td>
+			<td class="ka-troops">${unitsHtml(c)}</td>
 		</tr>`;
 
 	function targetHtml(t) {
@@ -275,7 +285,7 @@
 	function currentVillage() {
 		const id = new URLSearchParams(location.search).get('id');
 		if (game_data.screen !== 'info_village' || !/^\d+$/.test(id || '')) { return ''; }
-		const cell = $('#content_value td').filter(function () { return /^\d{1,3}\|\d{1,3}$/.test($(this).text().trim()); }).first();
+		const cell = $('#content_value').find('td, span').filter(function () { return /^\d{1,3}\|\d{1,3}$/.test($(this).text().trim()); }).first();
 		return cell.length ? `${cell.text().trim()};${id}` : '';
 	}
 
