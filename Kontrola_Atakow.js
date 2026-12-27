@@ -1,5 +1,5 @@
 /*
- * Kontrola Ataków v1.3.0
+ * Kontrola Ataków v1.3.1
  * Autor: Mavionis
  *
  * Dla lidera plemienia: zbiera ataki, które gracze sami udostępnili (Ustawienia > Dzielenie się komendami),
@@ -20,7 +20,7 @@
 	'use strict';
 
 	const NAME = 'Kontrola Ataków';
-	const VERSION = 'v1.3.0';
+	const VERSION = 'v1.3.1';
 	const SCHEMA = 'nexus-attack-check-v1';
 	const NS = 'KontrolaAtakow';
 
@@ -161,15 +161,22 @@
 		const result = { origin: lastCoord(anchors[0].textContent), originId: Number(anchors[0].dataset.id) || null, units: null, catapultTarget: null, details: 'hidden', detailsAt: Date.now() };
 		if (sender) { result.player = clean(sender.textContent); }
 
-		const cells = [...doc.querySelectorAll('#content_value td.unit-item[data-unit-count]')];
+		// komputer: wszystkie jednostki z liczbą w data-unit-count; aplikacja: tylko wysłane, liczba w treści pola
+		const cells = [...doc.querySelectorAll('#content_value td[class*="unit-item-"]')];
 		if (cells.length) {
+			const sentOnly = !cells.some(td => td.dataset.unitCount !== undefined);
 			result.units = {};
+			if (sentOnly) { (game_data.units || []).filter(name => name !== 'militia').forEach(name => { result.units[name] = 0; }); }
 			cells.forEach(td => {
 				const name = (td.className.match(/unit-item-(\w+)/) || [])[1];
-				if (name) { result.units[name] = /^\d+$/.test(td.dataset.unitCount) ? Number(td.dataset.unitCount) : null; }
+				const count = td.dataset.unitCount !== undefined ? td.dataset.unitCount : td.textContent.trim();
+				// dopuszczamy tylko pełne liczby, też z separatorem tysięcy; skrót typu „1K” zostaje nieznany
+				if (name) { result.units[name] = /^(\d+|\d{1,3}([.,\s]\d{3})+)$/.test(count) ? Number(count.replace(/\D/g, '')) : null; }
 			});
 			const counts = Object.values(result.units);
-			const complete = 'snob' in result.units && counts.every(Number.isInteger) && counts.some(n => n > 0);
+			const complete = 'snob' in result.units && counts.every(Number.isInteger) && counts.some(n => n > 0)
+				// ikony z listy ataków muszą się zgadzać z wojskami, inaczej strona jest niepełna
+				&& (!command.noble || result.units.snob > 0) && (!command.spy || result.units.spy > 0);
 			result.details = complete ? 'ok' : 'partial';
 			// gdy atak ma katapulty, gra dodaje pod wioską docelową trzeci wiersz z ich celem (nazwa w języku gry)
 			const targetRow = anchors[1].closest('tr');
@@ -177,6 +184,9 @@
 			const extraRow = result.units.catapult > 0 && heading && heading.rowSpan === 3 ? targetRow.nextElementSibling : null;
 			// dokładnie „nazwa pola | budynek”, bez odnośników – inny układ zostawiamy jako nieznany
 			if (extraRow && extraRow.children.length === 2 && !extraRow.querySelector('a')) { result.catapultTarget = clean(extraRow.lastElementChild.textContent) || null; }
+		} else if (command.own || doc.querySelector('#content_value img[src*="/unit/unit_"]')) {
+			// własne wojska gra zawsze pokazuje, a ikony jednostek bez liczb to nieznany układ strony – nie nazywamy tego ukryciem wojsk
+			result.details = 'partial';
 		}
 		return result;
 	}
