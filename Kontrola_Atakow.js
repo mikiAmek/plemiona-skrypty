@@ -1,5 +1,5 @@
 /*
- * Kontrola Ataków v1.3.3
+ * Kontrola Ataków v1.3.4
  * Autor: Mavionis
  *
  * Dla lidera plemienia: zbiera ataki, które gracze sami udostępnili (Ustawienia > Dzielenie się komendami),
@@ -20,7 +20,7 @@
 	'use strict';
 
 	const NAME = 'Kontrola Ataków';
-	const VERSION = 'v1.3.3';
+	const VERSION = 'v1.3.4';
 	const SCHEMA = 'nexus-attack-check-v1';
 	const NS = 'KontrolaAtakow';
 
@@ -74,7 +74,7 @@
 			const same = byCoord.get(coord);
 			if (same && same.id === id) { return; }
 			if (same || byId.has(id)) { errors.push(`wiersz ${i + 1}: ${coord};${id} nie zgadza się z wcześniejszym wierszem (inne ID albo inne współrzędne)`); return; }
-			const target = { coord, id, commands: null, checkedAt: null, error: null, failures: 0, incomplete: false, listFound: false };
+			const target = { coord, id, commands: null, checkedAt: null, error: null, failures: 0, incomplete: false, listFound: false, cancelled: [] };
 			byCoord.set(coord, target);
 			byId.set(id, target);
 		});
@@ -119,16 +119,21 @@
 			&& [...info.querySelectorAll('script')].some(el => new RegExp(`VillageInfo\\.village_id\\s*=\\s*${target.id}\\b`).test(el.textContent));
 		if (!isTarget) { throw `gra nie pokazała pełnej strony wioski ${target.coord}. Sprawdź ID i spróbuj ponownie.`; }
 		const box = info.querySelector('#commands_outgoings');
-		if (!box) { return { commands: [], incomplete: false, listFound: false }; }
+		if (!box) { return { commands: [], cancelled: [], incomplete: false, listFound: false }; }
 		if (Number(box.dataset.village) !== target.id || box.dataset.type !== 'towards_village') { throw `lista rozkazów nie należy do wioski ${target.coord}.`; }
 		const rows = [...box.querySelectorAll('.command-row')];
 		const commands = new Map();
+		const cancelled = new Map(); // wycofane: wojska wracają, gra pokazuje je na liście aż do powrotu
 		let unreadable = 0;
 		rows.forEach(row => {
 			const icon = row.querySelector('[data-command-id]');
 			const type = icon && icon.dataset.commandType;
 			if (SKIPPED_TYPES.includes(type)) { return; }
 			const id = Number(icon && icon.dataset.commandId);
+			if (type === 'cancel' && Number.isSafeInteger(id) && id > 0) {
+				cancelled.set(id, { id, label: clean((row.querySelector('.quickedit-label') || row).textContent) });
+				return;
+			}
 			const time = readArrival(row);
 			if (type !== 'attack' || !Number.isSafeInteger(id) || id < 1 || !time) { unreadable++; return; }
 			if (commands.has(id)) { if (commands.get(id).arrival !== time.arrival) { unreadable++; } return; }
@@ -150,7 +155,7 @@
 		});
 		// data-commands to liczba wszystkich rozkazów na liście, także powrotów i wsparcia
 		const complete = box.dataset.commands === String(rows.length);
-		return { commands: [...commands.values()], incomplete: unreadable > 0 || !complete, listFound: true };
+		return { commands: [...commands.values()], cancelled: [...cancelled.values()], incomplete: unreadable > 0 || !complete, listFound: true };
 	}
 
 	// Dokładna liczba z „Wojska” jest pewniejsza niż ikona. Różnicę między nimi oznaczamy, zamiast ukrywać.
@@ -288,7 +293,7 @@
 	function targetHtml(t) {
 		const list = t.commands.filter(FILTERS[state.filter].test);
 		if (!list.length && state.filter !== 'all') { return ''; }
-		const info = [`ataki: ${t.commands.length}`, `stan z ${formatTime(t.checkedAt + serverOffset()).slice(6, 14)}`].join(' · ');
+		const info = [`ataki: ${t.commands.length}`, ...(t.cancelled.length ? [`wycofane: ${t.cancelled.length}`] : []), `stan z ${formatTime(t.checkedAt + serverOffset()).slice(6, 14)}`].join(' · ');
 		return `<div class="ka-target" data-coord="${t.coord}">
 			<div class="ka-title"><b>${t.coord}</b><span class="ka-muted">${info}</span><a href="#" class="ka-recheck">Wczytaj ponownie</a></div>
 			${t.incomplete ? '<div class="ka-error" style="padding:3px 8px">Nie udało się odczytać wszystkich rozkazów – może ich być więcej.</div>' : ''}
@@ -445,6 +450,7 @@
 			t.failures = 0;
 			t.incomplete = result.incomplete;
 			t.listFound = result.listFound;
+			t.cancelled = result.cancelled;
 			t.checkedAt = Date.now();
 			if (isNew) { t.loadedNo = checked().length; }
 			state.uncopied.add(t);
@@ -478,7 +484,7 @@
 			schema: SCHEMA, version: VERSION, domain: location.hostname, world: game_data.world, by: game_data.player.name,
 			sitting: Number(game_data.player.sitter) > 0, at: Date.now(), invalidLines: state.invalidLines,
 			targets: checked().map(t => ({
-				coord: t.coord, id: t.id, checkedAt: t.checkedAt, incomplete: t.incomplete, listFound: t.listFound, stale: !!t.error,
+				coord: t.coord, id: t.id, checkedAt: t.checkedAt, incomplete: t.incomplete, listFound: t.listFound, stale: !!t.error, cancelled: t.cancelled,
 				commands: t.commands.map(({ linkType, icons, ...c }) => c)
 			})),
 			unchecked: state.targets.filter(t => !t.commands).map(t => t.coord)
