@@ -1,5 +1,5 @@
 /*
- * Kontrola Ataków v1.3.4
+ * Kontrola Ataków v1.3.5
  * Autor: Mavionis
  *
  * Dla lidera plemienia: zbiera ataki, które gracze sami udostępnili (Ustawienia > Dzielenie się komendami),
@@ -20,7 +20,7 @@
 	'use strict';
 
 	const NAME = 'Kontrola Ataków';
-	const VERSION = 'v1.3.4';
+	const VERSION = 'v1.3.5';
 	const SCHEMA = 'nexus-attack-check-v1';
 	const NS = 'KontrolaAtakow';
 
@@ -153,6 +153,8 @@
 				details: 'none', detailsAt: null, linkType
 			});
 		});
+		// ten sam rozkaz jako atak i jako wycofany to sprzeczność: nie zgadujemy, tylko oznaczamy listę jako niepełną
+		unreadable += [...cancelled.keys()].filter(id => commands.has(id)).length;
 		// data-commands to liczba wszystkich rozkazów na liście, także powrotów i wsparcia
 		const complete = box.dataset.commands === String(rows.length);
 		return { commands: [...commands.values()], cancelled: [...cancelled.values()], incomplete: unreadable > 0 || !complete, listFound: true };
