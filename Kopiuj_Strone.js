@@ -1,5 +1,5 @@
 /*
- * Kopiuj Stronę v1.0.1
+ * Kopiuj Stronę v1.0.2
  * Autor: Mavionis
  *
  * Kopiuje do schowka treść otwartej strony gry, żeby gracz mógł ją sam wkleić do planera plemienia
@@ -13,19 +13,20 @@
  * Kopia zawiera wyłącznie:
  *  - treść strony (#content_value, w aplikacji #mobileContent) – bez czatu, menu, paska szybkiego dostępu,
  *    stopki i paneli innych skryptów,
- *  - licznik nadchodzących ataków oraz zegar serwera (sam tekst),
+ *  - licznik nadchodzących ataków oraz zegar serwera z chwili wczytania strony (teksty „dzisiaj/jutro” są z tej chwili),
  *  - wybrane pola game_data (świat, konto, ekran, czas strony) – bez tokenów,
  *  - dane inwentarza reliktów i rycerza (RelicSystem.Inventory.init, BuildingStatue.receiveKnightsData)
  *    oraz bloki danych JSON z treści strony.
  * Z kopii usuwa skrypty strony, style, ukryte pola, atrybuty zdarzeń, komentarze i tokeny sesji (h, csrf, hash):
- * najpierw według wzorców, potem każde wystąpienie znanej wartości tokenu. Jeśli token mimo to zostanie
- * w kopii, skrypt niczego nie kopiuje i pokazuje błąd.
+ * najpierw według wzorców, potem każde wystąpienie znanej wartości tokenu (tylko z linków tej gry i ukrytych pól).
+ * Jeśli token mimo to zostanie w kopii albo zamiana zmieniłaby dane strony (nick, świat, ID), skrypt niczego
+ * nie kopiuje i pokazuje błąd.
  */
 (function () {
 	'use strict';
 
 	const NAME = 'Kopiuj Stronę';
-	const VERSION = 'v1.0.1';
+	const VERSION = 'v1.0.2';
 	const FORMAT = 'nexus-page-v1';
 	const NS = 'KopiujStrone';
 	const TOKEN = /([?&](?:amp;)?(?:h|csrf|hash)=)[^&"'\s<>#]*/gi;             // tokeny w linkach i formularzach
@@ -34,11 +35,12 @@
 	// Panele skryptów Mavionis, które mogą być otwarte w treści strony (id panelu i jego elementów: <id>_…).
 	const PANELS = [NS, 'KontrolaAtakow', 'LicznikFejkow', 'NumeratorWiosek', 'PlanerAtakow', 'PlanerMonet', 'RowneZbieractwo', 'Zbieracz_Surowcow', 'po-planner-v1'];
 	// Strony, które planer czyta: ekran → dozwolone tryby (null = każdy tryb, '' = bez trybu).
+	// Ustawienia → Udostępnianie rozkazów dojdą, gdy planer zacznie je czytać.
 	const PAGES = {
 		overview_villages: ['units', 'commands', 'incomings', 'prod', 'buildings', 'groups'],
 		relic_system: null, flags: ['', 'overview'], snob: null, report: null,
 		ally: ['reservations', 'contracts'], am_troops: null, am_village: ['', 'template'], am_warehouse: null,
-		statue: ['overview'], settings: ['command_sharing']
+		statue: ['overview']
 	};
 
 	const notify = (msg, type = 'InfoMessage') => { if (typeof UI !== 'undefined' && UI[type]) { UI[type](msg); } else { alert(msg); } };
@@ -81,7 +83,7 @@
 	const page = pageInfo();
 
 	// Tylko pola game_data, których planer używa do rozpoznania strony i konta – bez csrf i innych tokenów.
-	function meta() {
+	function meta(page) {
 		const g = game_data, p = g.player || {}, v = g.village || {};
 		const pick = (o, keys) => Object.fromEntries(keys.filter(k => !empty(o[k]) && typeof o[k] !== 'object').map(k => [k, o[k]]));
 		const out = {
@@ -96,25 +98,48 @@
 		return out;
 	}
 
-	// Znane wartości tokenów tej sesji: game_data.csrf, csrf_token oraz h/csrf/hash z linków i formularzy strony.
+	// Znane wartości tokenów tej sesji: game_data.csrf, csrf_token, confirmation_skipping_hash oraz h/csrf/hash
+	// z linków tej gry (ten sam serwer, /game.php) i z ukrytych pól. Z linków tylko wartości szesnastkowe –
+	// link od innego gracza (np. w raporcie) z ?h=Wioska nie może zamienić słowa „Wioska” w całej kopii.
 	function tokenValues() {
-		const main = [game_data.csrf, typeof csrf_token !== 'undefined' ? csrf_token : null].filter(v => typeof v === 'string' && v.length >= 6);
+		const main = [game_data.csrf, typeof csrf_token !== 'undefined' ? csrf_token : null, (game_data.player || {}).confirmation_skipping_hash]
+			.filter(v => typeof v === 'string' && v.length >= 6);
 		// Token z nietypowymi znakami mógłby trafić do kopii w zakodowanej postaci i ominąć sprawdzenie – wtedy bez kopii.
 		if (main.some(v => !/^[\w-]+$/.test(v))) { throw Error('nietypowy token sesji – kopia zablokowana'); }
-		const values = new Set(main);
-		const word = v => (typeof v === 'string' ? (v.match(/^[\w-]+/) || [''])[0] : ''); // sama wartość, bez doklejonych znaków
+		const values = new Set(main), hex = v => (typeof v === 'string' && /^[0-9a-f]{6,}$/i.test(v) ? v : '');
 		document.querySelectorAll('[href], [action], [src], [data-url], [data-href]').forEach(el => {
 			['href', 'action', 'src', 'data-url', 'data-href'].forEach(a => {
 				const v = el.getAttribute(a);
-				if (v && /[?&](?:amp;)?(?:h|csrf|hash)=/i.test(v)) { ['h', 'csrf', 'hash'].forEach(k => values.add(word(param(v.replace(/&amp;/g, '&'), k)))); }
+				if (!v || !/[?&](?:amp;)?(?:h|csrf|hash)=/i.test(v)) { return; }
+				let u;
+				try { u = new URL(v.replace(/&amp;/g, '&'), location.href); } catch (e) { return; }
+				if (u.host !== location.host || u.pathname !== '/game.php') { return; }
+				['h', 'csrf', 'hash'].forEach(k => values.add(hex(u.searchParams.get(k))));
 			});
 		});
-		document.querySelectorAll('input[name="h"], input[name="csrf"], input[name="hash"]').forEach(el => values.add(word(el.value)));
+		document.querySelectorAll('input[type="hidden"][name="h"], input[type="hidden"][name="csrf"], input[type="hidden"][name="hash"]').forEach(el => values.add(hex(el.value)));
 		return [...values].filter(v => v.length >= 6);
 	}
 
+	// Zegar serwera z chwili wczytania strony: gra przesuwa go co sekundę, a teksty „dzisiaj/jutro” w tabelach
+	// są z chwili wczytania. Czas od wczytania liczony zegarem przeglądarki (performance.timeOrigin).
+	function loadClock() {
+		const d = (document.getElementById('serverDate')?.textContent || '').match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+		const t = (document.getElementById('serverTime')?.textContent || '').match(/(\d{1,2}):(\d{2}):(\d{2})/);
+		const age = Math.max(0, Math.round((Date.now() - performance.timeOrigin) / 1000));
+		if (!d || !t) { return { age, time: null, date: null, dayChanged: false }; }
+		const at = new Date(Date.UTC(+d[3], +d[2] - 1, +d[1], +t[1], +t[2], +t[3]) - age * 1000), two = n => String(n).padStart(2, '0');
+		return {
+			age, time: `${two(at.getUTCHours())}:${two(at.getUTCMinutes())}:${two(at.getUTCSeconds())}`,
+			date: `${two(at.getUTCDate())}/${two(at.getUTCMonth() + 1)}/${at.getUTCFullYear()}`, dayChanged: at.getUTCDate() !== +d[1]
+		};
+	}
+
 	// Kopia w nieaktywnych dokumentach (DOMParser): nic się w nich nie wykonuje i nic nie jest pobierane.
-	function pageText() {
+	function pageText(clock) {
+		// Strona sprawdzana ponownie przy kliknięciu: gra mogła zmienić zakładkę lub grupę bez przeładowania.
+		const page = pageInfo();
+		if (!page.allowed || page.conflict) { throw Error('strona zmieniła się od otwarcia panelu – odśwież stronę (F5)'); }
 		const full = new DOMParser().parseFromString(document.documentElement.outerHTML, 'text/html');
 		const root = rootOf(full);
 		if (!root) { throw Error('brak treści strony'); }
@@ -144,7 +169,7 @@
 		} else {
 			body.append(content);
 		}
-		['serverTime', 'serverDate'].forEach(id => { const el = document.getElementById(id); if (el) { body.append(add('span', { id }, el.textContent.trim())); } });
+		if (clock.time) { body.append(add('span', { id: 'serverTime' }, clock.time), add('span', { id: 'serverDate' }, clock.date)); }
 		outside.forEach(el => body.append(out.importNode(el, true)));
 
 		out.querySelectorAll('style, link, noscript, iframe, object, embed, input[type="hidden"], input[name="h"], input[name="csrf"], input[name="hash"]').forEach(el => el.remove());
@@ -171,22 +196,26 @@
 
 		const info = {
 			format: FORMAT, script: `${NAME} ${VERSION}`, domain: location.host, page: strip(location.pathname + location.search),
-			at: Date.now(), serverTime: body.querySelector('#serverTime')?.textContent || null, serverDate: body.querySelector('#serverDate')?.textContent || null,
+			at: Date.now(), loadedAt: Number(game_data.time_generated) || null, serverTime: clock.time, serverDate: clock.date, ageSec: clock.age,
 			layout: document.getElementById('mobileContent') ? 'mobile' : 'desktop'
 		};
 		const html = out.documentElement.outerHTML.replace(/\n\s*\n+/g, '\n');
 		// Druga linia: dane strony w formacie, który planer już rozpoznaje (jak w zapisanym kodzie strony).
-		let text = `<!--${FORMAT} ${safeJson(info)}-->\n<!-- TribalWars.updateGameData(${safeJson(meta())}); -->\n${html}`;
+		const head = `<!--${FORMAT} ${safeJson(info)}-->\n<!-- TribalWars.updateGameData(${safeJson(meta(page))}); -->\n`;
+		let text = head + html;
 		// Druga zapora: każde wystąpienie znanej wartości tokenu zamienione na X, potem sprawdzenie całej kopii.
 		const tokens = tokenValues(), find = v => new RegExp(v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
 		tokens.forEach(v => { text = text.replace(find(v), 'X'); });
 		if (tokens.some(v => find(v).test(text))) { throw Error('w kopii został token sesji – kopia zablokowana'); }
+		// Zamiana nie może zmienić danych strony (nick, świat, ID, adres) – wtedy wartość nie była tylko tokenem.
+		if (!text.startsWith(head)) { throw Error('usuwanie tokenu zmieniłoby dane strony – kopia zablokowana'); }
 		return text;
 	}
 
 	async function copyPage() {
 		let text;
-		try { text = pageText(); } catch (e) { notify(`${NAME}: nie udało się przygotować kopii (${e.message}).`, 'ErrorMessage'); return; }
+		const clock = loadClock();
+		try { text = pageText(clock); } catch (e) { notify(`${NAME}: nie udało się przygotować kopii (${e.message}).`, 'ErrorMessage'); return; }
 		try {
 			await navigator.clipboard.writeText(text);
 		} catch (e) {
@@ -199,7 +228,9 @@
 			area.remove();
 			if (!copied) { notify(`${NAME}: przeglądarka nie pozwoliła skopiować danych.`, 'ErrorMessage'); return; }
 		}
-		notify(`${NAME}: skopiowano (${Math.round(text.length / 1024)} kB). Wklej kopię w planerze plemienia.`, 'SuccessMessage');
+		const old = clock.dayChanged || clock.age > 600
+			? ` Strona była wczytana ${Math.round(clock.age / 60)} min temu${clock.dayChanged ? ', przed zmianą dnia' : ''} – jeśli potrzebujesz aktualnych danych, odśwież ją (F5) i skopiuj ponownie.` : '';
+		notify(`${NAME}: skopiowano (${Math.round(text.length / 1024)} kB). Wklej kopię w planerze plemienia.${old}`, 'SuccessMessage');
 	}
 
 	const ready = page.allowed && !page.conflict;
