@@ -1,5 +1,5 @@
 /*
- * Kopiuj Stronę v1.0.5
+ * Kopiuj Stronę v1.0.6
  * Autor: Mavionis
  *
  * Kopiuje do schowka dane otwartej strony gry, żeby gracz mógł je sam wkleić do planera plemienia
@@ -29,11 +29,11 @@
 	'use strict';
 
 	const NAME = 'Kopiuj Stronę';
-	const VERSION = 'v1.0.5';
+	const VERSION = 'v1.0.6';
 	const FORMAT = 'nexus-page-v1';
 	const NS = 'KopiujStrone';
 	const TOKEN = /((?:[?&](?:amp;)?|\\u0026)(?:h|csrf|hash)=)[^&"'\s<>#\\]*/gi;  // tokeny w adresach
-	const SECRET_KEY = /^(?:h|csrf|csrf_token|hash|token)$/i;                     // pola z tokenami w danych JSON
+	const SECRET_KEY = /^(?:h|csrf|csrf_token|hash|token|confirmation_skipping_hash)$/i; // pola z tokenami w danych JSON
 	const SECRET_ATTR = /csrf|(?:^|-)(?:token|hash)$|^data-h$/i;                   // atrybuty z tokenami
 	// Wywołania, z których planer czyta dane. Kopiowane są tylko ich argumenty JSON, nie cały skrypt.
 	const DATA_CALLS = ['RelicSystem.Inventory.init(', 'BuildingStatue.receiveKnightsData(', 'BuildingStatue.initImmutables(', 'FlagsScreen.setFlagCounts(', 'Accountmanager.initTroopManagement('];
@@ -60,6 +60,9 @@
 	if (document.getElementById(NS)) { return; } // panel już otwarty (gra potrafi wykonać skrót dwa razy)
 
 	const strip = s => String(s).replace(TOKEN, '$1X');
+	// Tylko adresy: zwykły tekst (np. nick „Nick?h=Alex”) zostaje bez zmian – token w nim i tak zablokuje kopię.
+	const looksUrl = s => /^\s*(?:https?:\/\/|\/|\?|game\.php)|game\.php\?/i.test(s);
+	const stripUrl = s => (looksUrl(s) ? strip(s) : s);
 	// JSON w komentarzu HTML: „<”, „>” i „-” zakodowane, żeby nazwa gracza nie mogła zamknąć komentarza.
 	const safeJson = v => JSON.stringify(v).replace(/[<>-]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 	const empty = v => v === undefined || v === null || v === '';
@@ -115,10 +118,14 @@
 		return out;
 	}
 
-	// Adres strony tylko z parametrami potrzebnymi planerowi.
-	function pagePath() {
+	// Adres strony tylko z parametrami potrzebnymi planerowi; ekran, tryb i grupa – rozstrzygnięte w pageInfo().
+	function pagePath(page) {
 		const url = new URLSearchParams(location.search), keep = new URLSearchParams();
-		PAGE_PARAMS.forEach(k => { const v = url.get(k); if (v !== null && /^[\w-]{1,40}$/.test(v)) { keep.set(k, v); } });
+		const resolved = { screen: page.screen, mode: page.mode, group: page.group };
+		PAGE_PARAMS.forEach(k => {
+			const v = Object.prototype.hasOwnProperty.call(resolved, k) ? (resolved[k] || null) : url.get(k);
+			if (v !== null && /^[\w-]{1,40}$/.test(v)) { keep.set(k, v); }
+		});
 		return `${location.pathname}?${keep.toString()}`;
 	}
 
@@ -169,10 +176,10 @@
 		if (!clock.time) {
 			notes.push('Brak czasu wczytania strony – planer może nie odczytać godzin „dzisiaj/jutro”. Odśwież stronę (F5) i skopiuj ponownie.');
 		} else if (clock.source === 'time_generated') {
-			notes.push('Czas wczytania odczytany z danych zapasowych – może być późniejszy niż rzeczywisty. Przy Nadchodzących, zwłaszcza po północy, odśwież stronę (F5) przed kopiowaniem.');
+			notes.push('Szacowany czas wczytania (z danych zapasowych) – może być późniejszy niż rzeczywisty. Przy Nadchodzących, zwłaszcza po północy, odśwież stronę (F5) przed kopiowaniem.');
 		}
 		if (clock.time && (clock.dayChanged || clock.age > 600)) {
-			notes.push(`Zegar w kopii odpowiada chwili wczytania strony (${Math.round(clock.age / 60)} min temu${clock.dayChanged ? ', przed zmianą dnia' : ''}); część danych mogła się od tego czasu zmienić. Jeśli potrzebujesz aktualnych, odśwież stronę (F5) i skopiuj ponownie.`);
+			notes.push(`Zegar w kopii odpowiada ${clock.source === 'Timing' ? '' : 'szacowanej '}chwili wczytania strony (${Math.round(clock.age / 60)} min temu${clock.dayChanged ? ', przed zmianą dnia' : ''}); część danych mogła się od tego czasu zmienić. Jeśli potrzebujesz aktualnych, odśwież stronę (F5) i skopiuj ponownie.`);
 		}
 		return notes.join(' ');
 	}
@@ -196,31 +203,52 @@
 		const m = t.slice(i, i + 40).match(/^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/);
 		return m ? i + m[0].length : -1;
 	}
-	// Argumenty wywołania marker(…) – kolejne wartości JSON od początku listy, do pierwszej, która nie jest JSON.
-	// Bez eval i Function: każda wartość przechodzi przez JSON.parse.
-	function dataArgs(text, marker) {
-		const at = text.indexOf(marker);
-		if (at < 0) { return null; }
+	// Argumenty jednego wywołania od pozycji i: kolejne wartości JSON, każda zakończona przecinkiem albo „)”.
+	// Wartość, po której stoi coś innego (np. „1+2”, „[1].concat(…)”), nie jest brana. Bez eval i Function.
+	function argsAt(text, i) {
 		const args = [];
-		let i = at + marker.length;
 		const space = () => { while (/\s/.test(text[i] || '')) { i++; } };
 		for (;;) {
 			space();
 			const end = jsonEnd(text, i);
 			if (end < 0) { break; }
-			try { args.push(JSON.parse(text.slice(i, end))); } catch (e) { break; }
-			i = end;
-			space();
-			if (text[i] !== ',') { break; }
-			i++;
+			let value;
+			try { value = JSON.parse(text.slice(i, end)); } catch (e) { break; }
+			let j = end;
+			while (/\s/.test(text[j] || '')) { j++; }
+			if (text[j] !== ',' && text[j] !== ')') { break; }
+			args.push(value);
+			if (text[j] === ')') { break; }
+			i = j + 1;
 		}
 		return args.length ? args : null;
 	}
-	// Czyszczenie danych JSON: pola z tokenami po nazwie, tokeny w adresach w napisach.
+	// Czy pozycja jest w komentarzu skryptu (// do końca linii albo /* … */) – przybliżenie wystarczające dla kodu gry.
+	function inComment(text, at) {
+		if (text.lastIndexOf('/*', at) > text.lastIndexOf('*/', at)) { return true; }
+		const line = text.slice(text.lastIndexOf('\n', at) + 1, at);
+		return /(^|[^:\\])\/\//.test(line);
+	}
+	// Dane wywołania marker(…) ze wszystkich skryptów: pomija komentarze i nazwy będące częścią innej nazwy.
+	// Kilka różnych zestawów danych dla tego samego wywołania → nie wiadomo, który jest prawdziwy → bez kopii.
+	function dataArgs(scripts, marker) {
+		const found = [];
+		scripts.forEach(text => {
+			for (let at = text.indexOf(marker); at >= 0; at = text.indexOf(marker, at + 1)) {
+				if (/[\w$]/.test(text[at - 1] || '') || inComment(text, at)) { continue; }
+				const args = argsAt(text, at + marker.length);
+				if (args) { found.push(args); }
+			}
+		});
+		const unique = [...new Set(found.map(a => JSON.stringify(a)))];
+		if (unique.length > 1) { throw Error(`niejednoznaczne dane ${marker.slice(0, -1)} – kopia zablokowana`); }
+		return found[0] || null;
+	}
+	// Czyszczenie danych JSON: pole z tokenem po nazwie – cała wartość, dowolnego typu; tokeny w adresach w napisach.
 	function cleanData(v) {
-		if (typeof v === 'string') { return strip(v); }
+		if (typeof v === 'string') { return stripUrl(v); }
 		if (Array.isArray(v)) { return v.map(cleanData); }
-		if (v && typeof v === 'object') { return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET_KEY.test(k) && (typeof x === 'string' || typeof x === 'number') ? 'X' : cleanData(x)])); }
+		if (v && typeof v === 'object') { return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET_KEY.test(k) && x !== null ? 'X' : cleanData(x)])); }
 		return v;
 	}
 	// JSON bezpieczny w treści <script>: „<” zakodowane, żeby napis „</script>” w danych nie zamknął skryptu.
@@ -257,7 +285,10 @@
 		out.querySelectorAll('*').forEach(el => {
 			[...el.attributes].forEach(attr => {
 				if (/^on/i.test(attr.name) || SECRET_ATTR.test(attr.name) || /^\s*javascript:/i.test(attr.value)) { el.removeAttribute(attr.name); return; }
-				const safe = strip(attr.value);
+				let safe = stripUrl(attr.value);
+				if (/^\s*[[{]/.test(attr.value)) { // atrybut z danymi JSON: czyszczony jak blok danych
+					try { const data = JSON.parse(attr.value), clean = cleanData(data); if (JSON.stringify(clean) !== JSON.stringify(data)) { safe = JSON.stringify(clean); } } catch (e) { /* nie-JSON */ }
+				}
 				if (safe !== attr.value) { el.setAttribute(attr.name, safe); }
 			});
 		});
@@ -274,16 +305,15 @@
 		}
 		if (clock.time) { body.append(add('span', { id: 'serverTime' }, clock.time), add('span', { id: 'serverDate' }, clock.date)); }
 		// Dane z wywołań, które planer czyta – tylko argumenty JSON, z dowolnego skryptu strony (tekst czytany, nie wykonywany).
-		const scripts = [...document.querySelectorAll('script:not([src])')].map(el => el.textContent || '');
+		// Bloki danych JSON (application/json) nie są wykonywane, więc nie są przeszukiwane.
+		const scripts = [...document.querySelectorAll('script:not([src])')].filter(el => !/json/i.test(el.type || '')).map(el => el.textContent || '');
 		DATA_CALLS.forEach(marker => {
-			for (const text of scripts) {
-				const args = text.includes(marker) ? dataArgs(text, marker) : null;
-				if (args) { body.append(add('script', {}, `${marker}${args.map(a => scriptJson(cleanData(a))).join(', ')});`)); break; }
-			}
+			const args = dataArgs(scripts, marker);
+			if (args) { body.append(add('script', {}, `${marker}${args.map(a => scriptJson(cleanData(a))).join(', ')});`)); }
 		});
 
 		const info = {
-			format: FORMAT, script: `${NAME} ${VERSION}`, domain: location.host, page: pagePath(),
+			format: FORMAT, script: `${NAME} ${VERSION}`, domain: location.host, page: pagePath(page),
 			at: Date.now(), loadedAt: clock.start, loadedFrom: clock.source, serverTime: clock.time, serverDate: clock.date, ageSec: clock.age,
 			layout: document.getElementById('mobileContent') ? 'mobile' : 'desktop'
 		};
@@ -291,8 +321,9 @@
 		// Druga linia: dane strony w formacie, który planer już rozpoznaje (jak w zapisanym kodzie strony).
 		const text = `<!--${FORMAT} ${safeJson(info)}-->\n<!-- TribalWars.updateGameData(${safeJson(meta(page, clock))}); -->\n${html}`;
 		// Ostatnia zapora: znana wartość tokenu w nierozpoznanym miejscu → bez kopii (treść nie jest zmieniana na ślepo).
-		const lower = text.toLowerCase();
-		if (tokenValues().some(v => lower.includes(v.toLowerCase()))) { throw Error('w kopii został token sesji – kopia zablokowana'); }
+		// Sprawdzane też po rozkodowaniu \uXXXX (token zapisany kodami znaków w danych JSON).
+		const lower = text.toLowerCase(), decoded = lower.replace(/\\u([0-9a-f]{4})/g, (m, h) => String.fromCharCode(parseInt(h, 16)));
+		if (tokenValues().some(v => lower.includes(v.toLowerCase()) || decoded.includes(v.toLowerCase()))) { throw Error('w kopii został token sesji – kopia zablokowana'); }
 		return text;
 	}
 
@@ -355,7 +386,7 @@
 		<div style="margin:6px 0">Strona: <b></b><br><span></span></div>
 		<div id="${NS}_warn" style="margin:0 0 6px;color:#a00000;display:none"></div>
 		${ready ? '<button type="button" class="btn">Kopiuj</button>' : ''}
-		<div style="margin-top:6px;font-size:11px">Kopia zawiera dane otwartego widoku gry, bez czatu, menu i skryptów strony; tokeny sesji są usuwane. Panele innych skryptów mogą zostać w kopii. Skrypt niczego nie wysyła – wklej kopię tylko w zaufanym planerze plemienia.</div>`;
+		<div style="margin-top:6px;font-size:11px">Kopia zawiera dane otwartego widoku gry, bez czatu, menu i skryptów strony. Skrypt usuwa rozpoznane tokeny sesji i blokuje kopiowanie, gdy wykryje pozostałe znane wartości. Panele innych skryptów mogą zostać w kopii. Skrypt niczego nie wysyła – wklej kopię tylko w zaufanym planerze plemienia.</div>`;
 	panel.querySelectorAll('div')[1].querySelector('b').textContent = [page.screen, page.mode].filter(Boolean).join(' / ') || 'strona gry';
 	panel.querySelectorAll('div')[1].querySelector('span').textContent = note;
 	const showWarn = text => { const box = panel.querySelector(`#${NS}_warn`); box.textContent = text; box.style.display = text ? '' : 'none'; };
