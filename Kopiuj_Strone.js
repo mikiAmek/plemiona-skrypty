@@ -1,8 +1,8 @@
 /*
- * Kopiuj Stronę v1.0.3
+ * Kopiuj Stronę v1.0.4
  * Autor: Mavionis
  *
- * Kopiuje do schowka treść otwartej strony gry, żeby gracz mógł ją sam wkleić do planera plemienia
+ * Kopiuje do schowka dane otwartej strony gry, żeby gracz mógł je sam wkleić do planera plemienia
  * zamiast zapisywać stronę przez Ctrl+S. Skrypt niczego nie analizuje – rozpoznawanie i liczenie robi planer.
  * Format kopii: nexus-page-v1 (czyta go planer TW Nexus).
  *
@@ -12,31 +12,36 @@
  *
  * Kopia zawiera wyłącznie:
  *  - treść strony (#content_value, w aplikacji #mobileContent) – bez czatu, menu, paska szybkiego dostępu,
- *    stopki i paneli innych skryptów,
+ *    stopki i paneli skryptów z tego repozytorium,
  *  - licznik nadchodzących ataków oraz zegar serwera z chwili wczytania strony (teksty „dzisiaj/jutro” są z tej chwili;
  *    czas z Timing.initial_server_time i server_utc_diff, a nie z zegara na stronie, który gra przesuwa i potrafi zatrzymać),
- *  - wybrane pola game_data (świat, konto, ekran, czas strony) – bez tokenów,
- *  - dane inwentarza reliktów i rycerza (RelicSystem.Inventory.init, BuildingStatue.receiveKnightsData)
+ *  - wybrane pola game_data (świat, konto, data rozpoczęcia gry, ekran, czas wczytania) i wybrane parametry adresu – bez tokenów,
+ *  - same dane (argumenty JSON) z wywołań, które planer czyta: RelicSystem.Inventory.init, BuildingStatue.receiveKnightsData,
+ *    BuildingStatue.initImmutables, FlagsScreen.setFlagCounts, Accountmanager.initTroopManagement – bez reszty skryptu,
  *    oraz bloki danych JSON z treści strony.
- * Z kopii usuwa skrypty strony, style, ukryte pola, atrybuty zdarzeń, komentarze i tokeny sesji (h, csrf, hash):
- * najpierw według wzorców, potem każde wystąpienie znanej wartości tokenu (game_data, csrf_token, ukryte pola).
- * Jeśli token mimo to zostanie w kopii albo zamiana zmieniłaby dane strony (nick, świat, ID, rozkazy), skrypt
- * niczego nie kopiuje i pokazuje błąd.
+ * Z kopii usuwa skrypty strony, style, szablony, pola tekstowe, ukryte pola, atrybuty zdarzeń i atrybuty z tokenami,
+ * komentarze oraz tokeny sesji (h, csrf, hash) w adresach i polach danych. Na końcu szuka w całej kopii znanych
+ * wartości tokenów (game_data.csrf, csrf_token, confirmation_skipping_hash, ukryte pola): jeśli któraś zostanie
+ * w nierozpoznanym miejscu, skrypt niczego nie kopiuje i pokazuje błąd (nie zmienia treści na ślepo).
  * Ograniczenie: panele skryptów spoza tego repozytorium, otwarte w treści strony, mogą zostać w kopii.
  */
 (function () {
 	'use strict';
 
 	const NAME = 'Kopiuj Stronę';
-	const VERSION = 'v1.0.3';
+	const VERSION = 'v1.0.4';
 	const FORMAT = 'nexus-page-v1';
 	const NS = 'KopiujStrone';
-	const TOKEN = /([?&](?:amp;)?(?:h|csrf|hash)=)[^&"'\s<>#]*/gi;             // tokeny w linkach i formularzach
-	const TOKEN_JS = /(["']?(?:csrf|csrf_token|hash)["']?\s*[:=]\s*)(["'])[^"']*\2/gi; // tokeny w danych skryptów
-	const DATA_SCRIPTS = ['RelicSystem.Inventory.init(', 'BuildingStatue.receiveKnightsData('];
+	const TOKEN = /((?:[?&](?:amp;)?|\\u0026)(?:h|csrf|hash)=)[^&"'\s<>#\\]*/gi;  // tokeny w adresach
+	const SECRET_KEY = /^(?:h|csrf|csrf_token|hash|token)$/i;                     // pola z tokenami w danych JSON
+	const SECRET_ATTR = /csrf|(?:^|-)(?:token|hash)$|^data-h$/i;                   // atrybuty z tokenami
+	// Wywołania, z których planer czyta dane. Kopiowane są tylko ich argumenty JSON, nie cały skrypt.
+	const DATA_CALLS = ['RelicSystem.Inventory.init(', 'BuildingStatue.receiveKnightsData(', 'BuildingStatue.initImmutables(', 'FlagsScreen.setFlagCounts(', 'Accountmanager.initTroopManagement('];
+	// Parametry adresu potrzebne planerowi (t = zastępstwo).
+	const PAGE_PARAMS = ['village', 'screen', 'mode', 'group', 'type', 't', 'page', 'view', 'id'];
 	// Panele skryptów Mavionis, które mogą być otwarte w treści strony (id panelu i jego elementów: <id>_…).
 	const PANELS = [NS, 'KontrolaAtakow', 'LicznikFejkow', 'NumeratorWiosek', 'PlanerAtakow', 'PlanerMonet', 'RowneZbieractwo', 'Zbieracz_Surowcow', 'po-planner-v1'];
-	// Strony, które planer czyta: ekran → dozwolone tryby (null = każdy tryb, '' = bez trybu).
+	// Strony, które planer czyta: ekran → dozwolone tryby (null = każdy tryb – planer sam rozpoznaje widok, '' = bez trybu).
 	// Ustawienia → Udostępnianie rozkazów dojdą, gdy planer zacznie je czytać.
 	const PAGES = {
 		overview_villages: ['units', 'commands', 'incomings', 'prod', 'buildings', 'groups'],
@@ -61,23 +66,32 @@
 	const param = (href, key) => { try { return new URL(href, location.href).searchParams.get(key); } catch (e) { return null; } };
 
 	// Ekran, tryb i grupa strony. game_data.mode bywa null, choć strona ma tryb (np. Rozkazy) – wtedy tryb z adresu,
-	// a gdy go tam nie ma, z zaznaczonej zakładki przeglądu. Grupa: z adresu albo z zaznaczonej grupy na liście.
+	// a gdy go tam nie ma, z zaznaczonej zakładki przeglądu. Grupa: z game_data, awaryjnie z adresu albo zaznaczonej grupy.
+	// Sprzeczne źródła opisujące wyświetlony widok (game_data a zaznaczona zakładka/grupa) → konflikt, bez kopii.
 	function pageInfo() {
 		const url = new URLSearchParams(location.search);
 		const word = v => (typeof v === 'string' && /^[a-z_]+$/.test(v) ? v : '');
+		const digits = v => (/^\d+$/.test(String(v ?? '')) ? String(v) : '');
 		const screen = word(game_data.screen) || word(url.get('screen'));
+		const tab = document.querySelector('#overview_menu td.selected a[href]');
+		const fromTab = tab ? word(param(tab.getAttribute('href'), 'mode')) : '';
 		let mode = word(game_data.mode), conflict = false;
-		if (!mode) {
+		if (mode) {
+			conflict = !!(fromTab && fromTab !== mode);
+		} else {
 			const fromUrl = word(url.get('mode'));
-			const tab = document.querySelector('#overview_menu td.selected a[href]');
-			const fromTab = tab ? word(param(tab.getAttribute('href'), 'mode')) : '';
 			mode = fromUrl || fromTab;
 			conflict = !!(fromUrl && fromTab && fromUrl !== fromTab);
 		}
-		let group = empty(game_data.group_id) ? '' : String(game_data.group_id);
-		if (!/^\d+$/.test(group)) {
-			const chosen = rootOf(document).querySelector('strong.group-menu-item[data-group-id]');
-			group = [url.get('group'), chosen && chosen.getAttribute('data-group-id')].find(v => /^\d+$/.test(v || '')) || '';
+		const chosenEl = rootOf(document).querySelector('strong.group-menu-item[data-group-id]');
+		const chosen = chosenEl ? digits(chosenEl.getAttribute('data-group-id')) : '';
+		let group = digits(game_data.group_id);
+		if (group) {
+			conflict = conflict || !!(chosen && chosen !== group);
+		} else {
+			const fromUrl = digits(url.get('group'));
+			group = fromUrl || chosen;
+			conflict = conflict || !!(fromUrl && chosen && fromUrl !== chosen);
 		}
 		const modes = Object.prototype.hasOwnProperty.call(PAGES, screen) ? PAGES[screen] : undefined;
 		return { screen, mode, group, conflict, allowed: modes === null || (Array.isArray(modes) && modes.includes(mode)) };
@@ -89,9 +103,9 @@
 		const g = game_data, p = g.player || {}, v = g.village || {};
 		const pick = (o, keys) => Object.fromEntries(keys.filter(k => !empty(o[k]) && typeof o[k] !== 'object').map(k => [k, o[k]]));
 		const out = {
-			...pick(g, ['world', 'market', 'locale', 'version', 'majorVersion', 'screen', 'mode', 'group_id', 'time_generated']),
+			...pick(g, ['world', 'market', 'locale', 'version', 'majorVersion', 'screen', 'mode', 'group_id']),
 			...(Array.isArray(g.units) ? { units: g.units.filter(u => typeof u === 'string') } : {}),
-			player: pick(p, ['id', 'name', 'sitter', 'ally', 'points', 'villages']),
+			player: pick(p, ['id', 'name', 'sitter', 'ally', 'points', 'villages', 'date_started']), // date_started: ochrona początkujących w planerze
 			village: pick(v, ['id', 'name', 'x', 'y', 'coord', 'display_name'])
 		};
 		if (page.screen) { out.screen = page.screen; }
@@ -101,100 +115,148 @@
 		return out;
 	}
 
-	// Znane wartości tokenów tej sesji: game_data.csrf, csrf_token, confirmation_skipping_hash i ukryte pola h/csrf/hash.
-	// Wartości z linków nie są zbierane: parametry h/csrf/hash w linkach czyści już wzorzec TOKEN, a link wstawiony
-	// przez innego gracza (np. ?h=ID_ROZKAZU) nie może zamienić tej wartości w całej kopii.
+	// Adres strony tylko z parametrami potrzebnymi planerowi.
+	function pagePath() {
+		const url = new URLSearchParams(location.search), keep = new URLSearchParams();
+		PAGE_PARAMS.forEach(k => { const v = url.get(k); if (v !== null && /^[\w-]{1,40}$/.test(v)) { keep.set(k, v); } });
+		return `${location.pathname}?${keep.toString()}`;
+	}
+
+	// Znane wartości tokenów tej sesji. Wartości z linków nie są zbierane (link wstawiony przez innego gracza mógłby
+	// wskazać dowolne słowo); parametry h/csrf/hash w adresach usuwa wzorzec TOKEN.
 	function tokenValues() {
 		const main = [game_data.csrf, typeof csrf_token !== 'undefined' ? csrf_token : null, (game_data.player || {}).confirmation_skipping_hash]
-			.filter(v => typeof v === 'string' && v.length >= 6);
-		// Token z nietypowymi znakami mógłby trafić do kopii w zakodowanej postaci i ominąć sprawdzenie – wtedy bez kopii.
-		if (main.some(v => !/^[\w-]+$/.test(v))) { throw Error('nietypowy token sesji – kopia zablokowana'); }
+			.filter(v => !empty(v)).map(String);
+		// Token krótki albo z nietypowymi znakami: nie da się go pewnie wyszukać w kopii – wtedy bez kopii.
+		if (main.some(v => !/^[\w-]{6,}$/.test(v))) { throw Error('nietypowy token sesji – kopia zablokowana'); }
 		const values = new Set(main);
 		document.querySelectorAll('input[type="hidden"][name="h"], input[type="hidden"][name="csrf"], input[type="hidden"][name="hash"]').forEach(el => {
-			if (/^[0-9a-f]{6,}$/i.test(el.value)) { values.add(el.value); }
+			if (el.value.length >= 6) { values.add(el.value); }
 		});
 		return [...values];
 	}
 
+	// Czas w ms z wartości w sekundach albo w ms; tylko wiarygodne daty (2015–2100).
+	const toMs = v => {
+		const n = Number(v);
+		if (empty(v) || !Number.isFinite(n) || n <= 0) { return null; }
+		const ms = Math.round(n < 1e11 ? n * 1000 : n);
+		return ms > Date.UTC(2015, 0, 1) && ms < Date.UTC(2100, 0, 1) ? ms : null;
+	};
 	// Czas wczytania strony: Timing.initial_server_time (gra ustawia go przy wczytaniu i nie zmienia), awaryjnie
-	// game_data.time_generated. Zegar serwera = ten czas + server_utc_diff. Zegara na stronie skrypt nie używa:
-	// gra przestawia datę tylko o 00:00:00, a uśpiona karta albo kliknięcie zatrzymuje zegar.
+	// game_data.time_generated (gra potrafi go później podmienić – wtedy ostrzeżenie). Zegar serwera = ten czas + server_utc_diff.
+	// Zegara na stronie skrypt nie używa: gra przestawia datę tylko o 00:00:00, a uśpiona karta albo kliknięcie zatrzymuje zegar.
 	function loadClock() {
 		const age = Math.max(0, Math.round((Date.now() - performance.timeOrigin) / 1000));
-		const timing = typeof Timing !== 'undefined' && Timing ? Number(Timing.initial_server_time) : NaN;
-		const fromTiming = Number.isFinite(timing) && timing > 0;
-		let start = fromTiming ? (timing < 1e11 ? timing * 1000 : timing) : Number(game_data.time_generated); // sekundy albo ms
-		start = Number.isFinite(start) && start > 0 ? Math.round(start) : null;
-		const diff = typeof server_utc_diff !== 'undefined' ? Number(server_utc_diff) : NaN;
-		if (!start || !Number.isFinite(diff)) { return { age, start, source: null, time: null, date: null, dayChanged: false }; }
+		const timing = typeof Timing !== 'undefined' && Timing ? toMs(Timing.initial_server_time) : null;
+		const start = timing || toMs(game_data.time_generated);
+		const raw = typeof server_utc_diff !== 'undefined' ? server_utc_diff : null;
+		const diff = (typeof raw === 'number' || (typeof raw === 'string' && /^-?\d+(?:\.\d+)?$/.test(raw.trim()))) ? Number(raw) : NaN;
+		const source = start ? (timing ? 'Timing' : 'time_generated') : null;
+		if (!start || !Number.isFinite(diff) || Math.abs(diff) > 14 * 3600) { return { age, start, source, time: null, date: null, dayChanged: false }; }
 		const at = new Date(start + diff * 1000), now = new Date(start + diff * 1000 + age * 1000), two = n => String(n).padStart(2, '0');
 		return {
-			age, start, source: fromTiming ? 'Timing' : 'time_generated',
+			age, start, source,
 			time: `${at.getUTCHours()}:${two(at.getUTCMinutes())}:${two(at.getUTCSeconds())}`, // jak na stronie gry: 7:54:01
 			date: `${two(at.getUTCDate())}/${two(at.getUTCMonth() + 1)}/${at.getUTCFullYear()}`,
 			dayChanged: at.toISOString().slice(0, 10) !== now.toISOString().slice(0, 10)
 		};
 	}
 
-	// Ostrzeżenie o czasie strony – w panelu i w komunikacie po kopiowaniu.
+	// Ostrzeżenia o czasie strony – w panelu i w komunikacie po kopiowaniu.
 	function ageNote(clock) {
-		if (!clock.time) { return 'Brak czasu wczytania strony – planer może nie odczytać godzin „dzisiaj/jutro”. Odśwież stronę (F5) i skopiuj ponownie.'; }
-		if (clock.dayChanged || clock.age > 600) {
-			return `Strona była wczytana ${Math.round(clock.age / 60)} min temu${clock.dayChanged ? ', przed zmianą dnia' : ''} – kopia ma dane z chwili wczytania. Jeśli potrzebujesz aktualnych, odśwież stronę (F5) i skopiuj ponownie.`;
+		const notes = [];
+		if (!clock.time) {
+			notes.push('Brak czasu wczytania strony – planer może nie odczytać godzin „dzisiaj/jutro”. Odśwież stronę (F5) i skopiuj ponownie.');
+		} else if (clock.source === 'time_generated') {
+			notes.push('Czas wczytania odczytany z danych zapasowych – może być późniejszy niż rzeczywisty. Przy Nadchodzących, zwłaszcza po północy, odśwież stronę (F5) przed kopiowaniem.');
 		}
-		return '';
+		if (clock.time && (clock.dayChanged || clock.age > 600)) {
+			notes.push(`Zegar w kopii odpowiada chwili wczytania strony (${Math.round(clock.age / 60)} min temu${clock.dayChanged ? ', przed zmianą dnia' : ''}); część danych mogła się od tego czasu zmienić. Jeśli potrzebujesz aktualnych, odśwież stronę (F5) i skopiuj ponownie.`);
+		}
+		return notes.join(' ');
 	}
 
+	// Koniec jednej wartości JSON zaczynającej się na pozycji i (obiekt, tablica, napis, liczba, true/false/null); -1 gdy brak.
+	function jsonEnd(t, i) {
+		const c = t[i];
+		if (c === '{' || c === '[') {
+			let depth = 0, quote = false, esc = false;
+			for (let j = i; j < t.length; j++) {
+				const ch = t[j];
+				if (quote) { if (esc) { esc = false; } else if (ch === '\\') { esc = true; } else if (ch === '"') { quote = false; } continue; }
+				if (ch === '"') { quote = true; } else if (ch === '{' || ch === '[') { depth++; } else if ((ch === '}' || ch === ']') && --depth === 0) { return j + 1; }
+			}
+			return -1;
+		}
+		if (c === '"') {
+			for (let j = i + 1, esc = false; j < t.length; j++) { const ch = t[j]; if (esc) { esc = false; } else if (ch === '\\') { esc = true; } else if (ch === '"') { return j + 1; } }
+			return -1;
+		}
+		const m = t.slice(i, i + 40).match(/^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/);
+		return m ? i + m[0].length : -1;
+	}
+	// Argumenty wywołania marker(…) – kolejne wartości JSON od początku listy, do pierwszej, która nie jest JSON.
+	// Bez eval i Function: każda wartość przechodzi przez JSON.parse.
+	function dataArgs(text, marker) {
+		const at = text.indexOf(marker);
+		if (at < 0) { return null; }
+		const args = [];
+		let i = at + marker.length;
+		const space = () => { while (/\s/.test(text[i] || '')) { i++; } };
+		for (;;) {
+			space();
+			const end = jsonEnd(text, i);
+			if (end < 0) { break; }
+			try { args.push(JSON.parse(text.slice(i, end))); } catch (e) { break; }
+			i = end;
+			space();
+			if (text[i] !== ',') { break; }
+			i++;
+		}
+		return args.length ? args : null;
+	}
+	// Czyszczenie danych JSON: pola z tokenami po nazwie, tokeny w adresach w napisach.
+	function cleanData(v) {
+		if (typeof v === 'string') { return strip(v); }
+		if (Array.isArray(v)) { return v.map(cleanData); }
+		if (v && typeof v === 'object') { return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET_KEY.test(k) && (typeof x === 'string' || typeof x === 'number') ? 'X' : cleanData(x)])); }
+		return v;
+	}
+	// JSON bezpieczny w treści <script>: „<” zakodowane, żeby napis „</script>” w danych nie zamknął skryptu.
+	const scriptJson = v => JSON.stringify(v).replace(/</g, '\\u003c');
+
+	// Kopia w nieaktywnym dokumencie (DOMParser): nic się w nim nie wykonuje. Parsowana jest tylko treść strony,
+	// nie cała strona.
 	function pageText(clock) {
 		// Strona sprawdzana ponownie przy kliknięciu: gra mogła zmienić zakładkę lub grupę bez przeładowania.
 		const page = pageInfo();
-		if (!page.allowed || page.conflict) { throw Error('strona zmieniła się od otwarcia panelu – odśwież stronę (F5)'); }
-		const full = new DOMParser().parseFromString(document.documentElement.outerHTML, 'text/html');
-		const root = rootOf(full);
+		if (!page.allowed || page.conflict) { throw Error('strona zmieniła się od otwarcia panelu albo jej dane są sprzeczne – odśwież stronę (F5)'); }
+		const live = rootOf(document);
+		const cell = /^T[DH]$/.test(live.tagName); // komórka tabeli poza tabelą zgubiłaby się przy wczytaniu
+		const out = new DOMParser().parseFromString(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${NAME}</title></head><body>${cell ? `<table><tbody><tr>${live.outerHTML}</tr></tbody></table>` : live.outerHTML}</body></html>`, 'text/html');
+		const root = rootOf(out);
 		if (!root) { throw Error('brak treści strony'); }
-		PANELS.forEach(id => root.querySelectorAll(`[id="${id}"], [id^="${id}_"]`).forEach(el => el.remove()));
-		// Dane reliktów i rycerza mogą stać poza treścią strony – tylko te skrypty są brane spoza niej.
-		const outside = [...full.querySelectorAll('script')].filter(el => !root.contains(el) && !el.src && DATA_SCRIPTS.some(m => (el.textContent || '').includes(m)));
-
-		const out = new DOMParser().parseFromString(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${NAME}</title></head><body></body></html>`, 'text/html');
 		const body = out.body;
 		const add = (tag, attrs, text) => { const el = out.createElement(tag); Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v)); if (text !== undefined) { el.textContent = text; } return el; };
-		const counter = document.getElementById('incomings_amount');
-		if (counter) { // licznik nadchodzących w tym samym układzie co w grze (planer sprawdza nim pustą listę)
-			const cell = add('div', { id: 'incomings_cell' });
-			cell.append(add('span', { id: 'incomings_amount' }, counter.textContent.replace(/\D/g, '')));
-			const header = add('div', { id: 'header_commands' });
-			header.append(cell);
-			body.append(header);
-		}
-		const content = out.importNode(root, true);
-		if (/^T[DH]$/.test(content.tagName)) { // komórka tabeli poza tabelą zgubiłaby się przy wczytaniu
-			const row = add('tr', {});
-			row.append(content);
-			const table = add('table', {}), tbody = add('tbody', {});
-			tbody.append(row);
-			table.append(tbody);
-			body.append(table);
-		} else {
-			body.append(content);
-		}
-		if (clock.time) { body.append(add('span', { id: 'serverTime' }, clock.time), add('span', { id: 'serverDate' }, clock.date)); }
-		outside.forEach(el => body.append(out.importNode(el, true)));
 
-		out.querySelectorAll('style, link, noscript, iframe, object, embed, input[type="hidden"], input[name="h"], input[name="csrf"], input[name="hash"]').forEach(el => el.remove());
-		out.querySelectorAll('body script').forEach(el => {
-			const text = el.textContent || '';
-			const json = /^application\/(?:ld\+)?json$/i.test(el.type || '');
-			if (!el.src && (json || DATA_SCRIPTS.some(m => text.includes(m)))) {
-				[...el.attributes].forEach(a => { if (!/^(?:type|id|data-[\w-]+)$/i.test(a.name)) { el.removeAttribute(a.name); } });
-				el.textContent = strip(text).replace(TOKEN_JS, '$1$2X$2');
-			} else {
-				el.remove();
+		PANELS.forEach(id => root.querySelectorAll(`[id="${id}"], [id^="${id}_"]`).forEach(el => el.remove()));
+		out.querySelectorAll('style, link, meta, base, noscript, iframe, frame, object, embed, template, textarea, input[type="hidden"], input[name="h"], input[name="csrf"], input[name="hash"]').forEach(el => el.remove());
+		out.querySelectorAll('script').forEach(el => {
+			// Zostają tylko bloki danych JSON z treści strony – sprawdzone przez JSON.parse i oczyszczone.
+			if (!el.src && /^application\/(?:ld\+)?json$/i.test(el.type || '')) {
+				try {
+					const data = cleanData(JSON.parse(el.textContent || ''));
+					[...el.attributes].forEach(a => { if (!/^(?:type|id|data-[\w-]+)$/i.test(a.name)) { el.removeAttribute(a.name); } });
+					el.textContent = scriptJson(data);
+					return;
+				} catch (e) { /* nie-JSON: usuwany niżej */ }
 			}
+			el.remove();
 		});
 		out.querySelectorAll('*').forEach(el => {
 			[...el.attributes].forEach(attr => {
-				if (/^on/i.test(attr.name) || /^javascript:/i.test(attr.value.trim())) { el.removeAttribute(attr.name); return; }
+				if (/^on/i.test(attr.name) || SECRET_ATTR.test(attr.name) || /^\s*javascript:/i.test(attr.value)) { el.removeAttribute(attr.name); return; }
 				const safe = strip(attr.value);
 				if (safe !== attr.value) { el.setAttribute(attr.name, safe); }
 			});
@@ -203,52 +265,84 @@
 		while (walker.nextNode()) { comments.push(walker.currentNode); }
 		comments.forEach(c => c.remove());
 
+		const counter = document.getElementById('incomings_amount');
+		if (counter) { // licznik nadchodzących w tym samym układzie co w grze (planer sprawdza nim pustą listę)
+			const header = add('div', { id: 'header_commands' }), box = add('div', { id: 'incomings_cell' });
+			box.append(add('span', { id: 'incomings_amount' }, counter.textContent.replace(/\D/g, '')));
+			header.append(box);
+			body.prepend(header);
+		}
+		if (clock.time) { body.append(add('span', { id: 'serverTime' }, clock.time), add('span', { id: 'serverDate' }, clock.date)); }
+		// Dane z wywołań, które planer czyta – tylko argumenty JSON, z dowolnego skryptu strony (tekst czytany, nie wykonywany).
+		const scripts = [...document.querySelectorAll('script:not([src])')].map(el => el.textContent || '');
+		DATA_CALLS.forEach(marker => {
+			for (const text of scripts) {
+				const args = text.includes(marker) ? dataArgs(text, marker) : null;
+				if (args) { body.append(add('script', {}, `${marker}${args.map(a => scriptJson(cleanData(a))).join(', ')});`)); break; }
+			}
+		});
+
 		const info = {
-			format: FORMAT, script: `${NAME} ${VERSION}`, domain: location.host, page: strip(location.pathname + location.search),
+			format: FORMAT, script: `${NAME} ${VERSION}`, domain: location.host, page: pagePath(),
 			at: Date.now(), loadedAt: clock.start, loadedFrom: clock.source, serverTime: clock.time, serverDate: clock.date, ageSec: clock.age,
 			layout: document.getElementById('mobileContent') ? 'mobile' : 'desktop'
 		};
 		const html = out.documentElement.outerHTML.replace(/\n\s*\n+/g, '\n');
 		// Druga linia: dane strony w formacie, który planer już rozpoznaje (jak w zapisanym kodzie strony).
-		const head = `<!--${FORMAT} ${safeJson(info)}-->\n<!-- TribalWars.updateGameData(${safeJson(meta(page, clock))}); -->\n`;
-		let text = head + html;
-		const commandIds = t => [...new Set([...t.matchAll(/data-command-id="([^"]*)"/g)].map(m => m[1]))].sort().join(',');
-		const commandsBefore = commandIds(text);
-		// Druga zapora: każde wystąpienie znanej wartości tokenu zamienione na X, potem sprawdzenie całej kopii.
-		const tokens = tokenValues(), find = v => new RegExp(v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-		tokens.forEach(v => { text = text.replace(find(v), 'X'); });
-		if (tokens.some(v => find(v).test(text))) { throw Error('w kopii został token sesji – kopia zablokowana'); }
-		// Zamiana nie może zmienić danych strony (nick, świat, ID, adres) – wtedy wartość nie była tylko tokenem.
-		if (!text.startsWith(head) || commandIds(text) !== commandsBefore) { throw Error('usuwanie tokenu zmieniłoby dane strony – kopia zablokowana'); }
+		const text = `<!--${FORMAT} ${safeJson(info)}-->\n<!-- TribalWars.updateGameData(${safeJson(meta(page, clock))}); -->\n${html}`;
+		// Ostatnia zapora: znana wartość tokenu w nierozpoznanym miejscu → bez kopii (treść nie jest zmieniana na ślepo).
+		const lower = text.toLowerCase();
+		if (tokenValues().some(v => lower.includes(v.toLowerCase()))) { throw Error('w kopii został token sesji – kopia zablokowana'); }
 		return text;
 	}
 
-	async function copyPage() {
-		let text;
-		const clock = loadClock();
-		try { text = pageText(clock); } catch (e) { notify(`${NAME}: nie udało się przygotować kopii (${e.message}).`, 'ErrorMessage'); return; }
+	// Awaryjne kopiowanie przez ukryte pole tekstowe; pole zawsze usuwane, fokus i zaznaczenie przywracane.
+	function copyFallback(text) {
+		const active = document.activeElement, sel = document.getSelection(), ranges = [];
+		for (let i = 0; sel && i < sel.rangeCount; i++) { ranges.push(sel.getRangeAt(i)); }
+		const area = document.createElement('textarea');
+		area.value = text;
+		area.setAttribute('readonly', '');
+		area.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0';
+		document.body.appendChild(area);
 		try {
-			await navigator.clipboard.writeText(text);
-		} catch (e) {
-			const area = document.createElement('textarea');
-			area.value = text;
-			area.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0';
-			document.body.appendChild(area);
 			area.select();
-			const copied = document.execCommand('copy');
+			return document.execCommand('copy');
+		} catch (e) {
+			return false;
+		} finally {
 			area.remove();
-			if (!copied) { notify(`${NAME}: przeglądarka nie pozwoliła skopiować danych.`, 'ErrorMessage'); return; }
+			try { if (active && active.focus) { active.focus({ preventScroll: true }); } if (sel) { sel.removeAllRanges(); ranges.forEach(r => sel.addRange(r)); } } catch (e) { /* bez znaczenia */ }
 		}
-		const warn = ageNote(clock);
-		showWarn(warn);
-		notify(`${NAME}: skopiowano (${Math.round(text.length / 1024)} kB). Wklej kopię w planerze plemienia.${warn ? ' ' + warn : ''}`, 'SuccessMessage');
+	}
+
+	let busy = false;
+	async function copyPage() {
+		if (busy) { return; }
+		busy = true;
+		const button = panel.querySelector('button');
+		if (button) { button.disabled = true; }
+		try {
+			let text;
+			const clock = loadClock();
+			try { text = pageText(clock); } catch (e) { notify(`${NAME}: nie udało się przygotować kopii (${e.message}).`, 'ErrorMessage'); return; }
+			let copied = false;
+			try { await navigator.clipboard.writeText(text); copied = true; } catch (e) { copied = copyFallback(text); }
+			if (!copied) { notify(`${NAME}: przeglądarka nie pozwoliła skopiować danych.`, 'ErrorMessage'); return; }
+			const warn = ageNote(clock);
+			showWarn(warn);
+			notify(`${NAME}: skopiowano (${Math.round(new Blob([text]).size / 1024)} kB). Wklej kopię tylko w zaufanym planerze plemienia.${warn ? ' ' + warn : ''}`, 'SuccessMessage');
+		} finally {
+			busy = false;
+			if (button) { button.disabled = false; }
+		}
 	}
 
 	const ready = page.allowed && !page.conflict;
 	const paged = rootOf(document).querySelector('.paged-nav-item');
 	const note = !page.allowed
 		? 'Tej strony planer nie czyta, więc skrypt jej nie kopiuje. Otwórz np. Przegląd → Wojska, Rozkazy, Nadchodzące, Produkcja, Grupy, Relikty albo raport.'
-		: page.conflict ? 'Adres strony i zaznaczona zakładka wskazują różne przeglądy. Odśwież stronę (F5) i uruchom skrypt ponownie.'
+		: page.conflict ? 'Dane strony są sprzeczne (np. adres, zakładka i zaznaczona grupa wskazują różne widoki). Odśwież stronę (F5) i uruchom skrypt ponownie.'
 			: paged ? 'Lista ma kilka podstron – wybierz „wszystkie” albo skopiuj każdą osobno.' : '';
 	const panel = document.createElement('div');
 	panel.id = NS;
@@ -258,7 +352,7 @@
 		<div style="margin:6px 0">Strona: <b></b><br><span></span></div>
 		<div id="${NS}_warn" style="margin:0 0 6px;color:#a00000;display:none"></div>
 		${ready ? '<button type="button" class="btn">Kopiuj</button>' : ''}
-		<div style="margin-top:6px;font-size:11px">Kopia zawiera tylko treść tej strony, bez czatu, menu, skryptów i tokenów sesji. Nic nie jest wysyłane. Wklej ją w planerze plemienia.</div>`;
+		<div style="margin-top:6px;font-size:11px">Kopia zawiera dane otwartego widoku gry, bez czatu, menu i skryptów strony; tokeny sesji są usuwane. Panele innych skryptów mogą zostać w kopii. Skrypt niczego nie wysyła – wklej kopię tylko w zaufanym planerze plemienia.</div>`;
 	panel.querySelectorAll('div')[1].querySelector('b').textContent = [page.screen, page.mode].filter(Boolean).join(' / ') || 'strona gry';
 	panel.querySelectorAll('div')[1].querySelector('span').textContent = note;
 	const showWarn = text => { const box = panel.querySelector(`#${NS}_warn`); box.textContent = text; box.style.display = text ? '' : 'none'; };
