@@ -1,5 +1,5 @@
 /*
- * Kopiuj Stronę v1.0.2
+ * Kopiuj Stronę v1.0.3
  * Autor: Mavionis
  *
  * Kopiuje do schowka treść otwartej strony gry, żeby gracz mógł ją sam wkleić do planera plemienia
@@ -13,20 +13,22 @@
  * Kopia zawiera wyłącznie:
  *  - treść strony (#content_value, w aplikacji #mobileContent) – bez czatu, menu, paska szybkiego dostępu,
  *    stopki i paneli innych skryptów,
- *  - licznik nadchodzących ataków oraz zegar serwera z chwili wczytania strony (teksty „dzisiaj/jutro” są z tej chwili),
+ *  - licznik nadchodzących ataków oraz zegar serwera z chwili wczytania strony (teksty „dzisiaj/jutro” są z tej chwili;
+ *    czas z Timing.initial_server_time i server_utc_diff, a nie z zegara na stronie, który gra przesuwa i potrafi zatrzymać),
  *  - wybrane pola game_data (świat, konto, ekran, czas strony) – bez tokenów,
  *  - dane inwentarza reliktów i rycerza (RelicSystem.Inventory.init, BuildingStatue.receiveKnightsData)
  *    oraz bloki danych JSON z treści strony.
  * Z kopii usuwa skrypty strony, style, ukryte pola, atrybuty zdarzeń, komentarze i tokeny sesji (h, csrf, hash):
- * najpierw według wzorców, potem każde wystąpienie znanej wartości tokenu (tylko z linków tej gry i ukrytych pól).
- * Jeśli token mimo to zostanie w kopii albo zamiana zmieniłaby dane strony (nick, świat, ID), skrypt niczego
- * nie kopiuje i pokazuje błąd.
+ * najpierw według wzorców, potem każde wystąpienie znanej wartości tokenu (game_data, csrf_token, ukryte pola).
+ * Jeśli token mimo to zostanie w kopii albo zamiana zmieniłaby dane strony (nick, świat, ID, rozkazy), skrypt
+ * niczego nie kopiuje i pokazuje błąd.
+ * Ograniczenie: panele skryptów spoza tego repozytorium, otwarte w treści strony, mogą zostać w kopii.
  */
 (function () {
 	'use strict';
 
 	const NAME = 'Kopiuj Stronę';
-	const VERSION = 'v1.0.2';
+	const VERSION = 'v1.0.3';
 	const FORMAT = 'nexus-page-v1';
 	const NS = 'KopiujStrone';
 	const TOKEN = /([?&](?:amp;)?(?:h|csrf|hash)=)[^&"'\s<>#]*/gi;             // tokeny w linkach i formularzach
@@ -83,7 +85,7 @@
 	const page = pageInfo();
 
 	// Tylko pola game_data, których planer używa do rozpoznania strony i konta – bez csrf i innych tokenów.
-	function meta(page) {
+	function meta(page, clock) {
 		const g = game_data, p = g.player || {}, v = g.village || {};
 		const pick = (o, keys) => Object.fromEntries(keys.filter(k => !empty(o[k]) && typeof o[k] !== 'object').map(k => [k, o[k]]));
 		const out = {
@@ -94,48 +96,55 @@
 		};
 		if (page.screen) { out.screen = page.screen; }
 		if (page.mode) { out.mode = page.mode; }
+		if (clock.start) { out.time_generated = clock.start; } // czas wczytania – gra potrafi później podmienić time_generated
 		if (page.group) { out.group_id = /^\d+$/.test(String(g.group_id)) ? g.group_id : page.group; }
 		return out;
 	}
 
-	// Znane wartości tokenów tej sesji: game_data.csrf, csrf_token, confirmation_skipping_hash oraz h/csrf/hash
-	// z linków tej gry (ten sam serwer, /game.php) i z ukrytych pól. Z linków tylko wartości szesnastkowe –
-	// link od innego gracza (np. w raporcie) z ?h=Wioska nie może zamienić słowa „Wioska” w całej kopii.
+	// Znane wartości tokenów tej sesji: game_data.csrf, csrf_token, confirmation_skipping_hash i ukryte pola h/csrf/hash.
+	// Wartości z linków nie są zbierane: parametry h/csrf/hash w linkach czyści już wzorzec TOKEN, a link wstawiony
+	// przez innego gracza (np. ?h=ID_ROZKAZU) nie może zamienić tej wartości w całej kopii.
 	function tokenValues() {
 		const main = [game_data.csrf, typeof csrf_token !== 'undefined' ? csrf_token : null, (game_data.player || {}).confirmation_skipping_hash]
 			.filter(v => typeof v === 'string' && v.length >= 6);
 		// Token z nietypowymi znakami mógłby trafić do kopii w zakodowanej postaci i ominąć sprawdzenie – wtedy bez kopii.
 		if (main.some(v => !/^[\w-]+$/.test(v))) { throw Error('nietypowy token sesji – kopia zablokowana'); }
-		const values = new Set(main), hex = v => (typeof v === 'string' && /^[0-9a-f]{6,}$/i.test(v) ? v : '');
-		document.querySelectorAll('[href], [action], [src], [data-url], [data-href]').forEach(el => {
-			['href', 'action', 'src', 'data-url', 'data-href'].forEach(a => {
-				const v = el.getAttribute(a);
-				if (!v || !/[?&](?:amp;)?(?:h|csrf|hash)=/i.test(v)) { return; }
-				let u;
-				try { u = new URL(v.replace(/&amp;/g, '&'), location.href); } catch (e) { return; }
-				if (u.host !== location.host || u.pathname !== '/game.php') { return; }
-				['h', 'csrf', 'hash'].forEach(k => values.add(hex(u.searchParams.get(k))));
-			});
+		const values = new Set(main);
+		document.querySelectorAll('input[type="hidden"][name="h"], input[type="hidden"][name="csrf"], input[type="hidden"][name="hash"]').forEach(el => {
+			if (/^[0-9a-f]{6,}$/i.test(el.value)) { values.add(el.value); }
 		});
-		document.querySelectorAll('input[type="hidden"][name="h"], input[type="hidden"][name="csrf"], input[type="hidden"][name="hash"]').forEach(el => values.add(hex(el.value)));
-		return [...values].filter(v => v.length >= 6);
+		return [...values];
 	}
 
-	// Zegar serwera z chwili wczytania strony: gra przesuwa go co sekundę, a teksty „dzisiaj/jutro” w tabelach
-	// są z chwili wczytania. Czas od wczytania liczony zegarem przeglądarki (performance.timeOrigin).
+	// Czas wczytania strony: Timing.initial_server_time (gra ustawia go przy wczytaniu i nie zmienia), awaryjnie
+	// game_data.time_generated. Zegar serwera = ten czas + server_utc_diff. Zegara na stronie skrypt nie używa:
+	// gra przestawia datę tylko o 00:00:00, a uśpiona karta albo kliknięcie zatrzymuje zegar.
 	function loadClock() {
-		const d = (document.getElementById('serverDate')?.textContent || '').match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-		const t = (document.getElementById('serverTime')?.textContent || '').match(/(\d{1,2}):(\d{2}):(\d{2})/);
 		const age = Math.max(0, Math.round((Date.now() - performance.timeOrigin) / 1000));
-		if (!d || !t) { return { age, time: null, date: null, dayChanged: false }; }
-		const at = new Date(Date.UTC(+d[3], +d[2] - 1, +d[1], +t[1], +t[2], +t[3]) - age * 1000), two = n => String(n).padStart(2, '0');
+		const timing = typeof Timing !== 'undefined' && Timing ? Number(Timing.initial_server_time) : NaN;
+		const fromTiming = Number.isFinite(timing) && timing > 0;
+		let start = fromTiming ? (timing < 1e11 ? timing * 1000 : timing) : Number(game_data.time_generated); // sekundy albo ms
+		start = Number.isFinite(start) && start > 0 ? Math.round(start) : null;
+		const diff = typeof server_utc_diff !== 'undefined' ? Number(server_utc_diff) : NaN;
+		if (!start || !Number.isFinite(diff)) { return { age, start, source: null, time: null, date: null, dayChanged: false }; }
+		const at = new Date(start + diff * 1000), now = new Date(start + diff * 1000 + age * 1000), two = n => String(n).padStart(2, '0');
 		return {
-			age, time: `${two(at.getUTCHours())}:${two(at.getUTCMinutes())}:${two(at.getUTCSeconds())}`,
-			date: `${two(at.getUTCDate())}/${two(at.getUTCMonth() + 1)}/${at.getUTCFullYear()}`, dayChanged: at.getUTCDate() !== +d[1]
+			age, start, source: fromTiming ? 'Timing' : 'time_generated',
+			time: `${at.getUTCHours()}:${two(at.getUTCMinutes())}:${two(at.getUTCSeconds())}`, // jak na stronie gry: 7:54:01
+			date: `${two(at.getUTCDate())}/${two(at.getUTCMonth() + 1)}/${at.getUTCFullYear()}`,
+			dayChanged: at.toISOString().slice(0, 10) !== now.toISOString().slice(0, 10)
 		};
 	}
 
-	// Kopia w nieaktywnych dokumentach (DOMParser): nic się w nich nie wykonuje i nic nie jest pobierane.
+	// Ostrzeżenie o czasie strony – w panelu i w komunikacie po kopiowaniu.
+	function ageNote(clock) {
+		if (!clock.time) { return 'Brak czasu wczytania strony – planer może nie odczytać godzin „dzisiaj/jutro”. Odśwież stronę (F5) i skopiuj ponownie.'; }
+		if (clock.dayChanged || clock.age > 600) {
+			return `Strona była wczytana ${Math.round(clock.age / 60)} min temu${clock.dayChanged ? ', przed zmianą dnia' : ''} – kopia ma dane z chwili wczytania. Jeśli potrzebujesz aktualnych, odśwież stronę (F5) i skopiuj ponownie.`;
+		}
+		return '';
+	}
+
 	function pageText(clock) {
 		// Strona sprawdzana ponownie przy kliknięciu: gra mogła zmienić zakładkę lub grupę bez przeładowania.
 		const page = pageInfo();
@@ -196,19 +205,21 @@
 
 		const info = {
 			format: FORMAT, script: `${NAME} ${VERSION}`, domain: location.host, page: strip(location.pathname + location.search),
-			at: Date.now(), loadedAt: Number(game_data.time_generated) || null, serverTime: clock.time, serverDate: clock.date, ageSec: clock.age,
+			at: Date.now(), loadedAt: clock.start, loadedFrom: clock.source, serverTime: clock.time, serverDate: clock.date, ageSec: clock.age,
 			layout: document.getElementById('mobileContent') ? 'mobile' : 'desktop'
 		};
 		const html = out.documentElement.outerHTML.replace(/\n\s*\n+/g, '\n');
 		// Druga linia: dane strony w formacie, który planer już rozpoznaje (jak w zapisanym kodzie strony).
-		const head = `<!--${FORMAT} ${safeJson(info)}-->\n<!-- TribalWars.updateGameData(${safeJson(meta(page))}); -->\n`;
+		const head = `<!--${FORMAT} ${safeJson(info)}-->\n<!-- TribalWars.updateGameData(${safeJson(meta(page, clock))}); -->\n`;
 		let text = head + html;
+		const commandIds = t => [...new Set([...t.matchAll(/data-command-id="([^"]*)"/g)].map(m => m[1]))].sort().join(',');
+		const commandsBefore = commandIds(text);
 		// Druga zapora: każde wystąpienie znanej wartości tokenu zamienione na X, potem sprawdzenie całej kopii.
 		const tokens = tokenValues(), find = v => new RegExp(v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
 		tokens.forEach(v => { text = text.replace(find(v), 'X'); });
 		if (tokens.some(v => find(v).test(text))) { throw Error('w kopii został token sesji – kopia zablokowana'); }
 		// Zamiana nie może zmienić danych strony (nick, świat, ID, adres) – wtedy wartość nie była tylko tokenem.
-		if (!text.startsWith(head)) { throw Error('usuwanie tokenu zmieniłoby dane strony – kopia zablokowana'); }
+		if (!text.startsWith(head) || commandIds(text) !== commandsBefore) { throw Error('usuwanie tokenu zmieniłoby dane strony – kopia zablokowana'); }
 		return text;
 	}
 
@@ -228,9 +239,9 @@
 			area.remove();
 			if (!copied) { notify(`${NAME}: przeglądarka nie pozwoliła skopiować danych.`, 'ErrorMessage'); return; }
 		}
-		const old = clock.dayChanged || clock.age > 600
-			? ` Strona była wczytana ${Math.round(clock.age / 60)} min temu${clock.dayChanged ? ', przed zmianą dnia' : ''} – jeśli potrzebujesz aktualnych danych, odśwież ją (F5) i skopiuj ponownie.` : '';
-		notify(`${NAME}: skopiowano (${Math.round(text.length / 1024)} kB). Wklej kopię w planerze plemienia.${old}`, 'SuccessMessage');
+		const warn = ageNote(clock);
+		showWarn(warn);
+		notify(`${NAME}: skopiowano (${Math.round(text.length / 1024)} kB). Wklej kopię w planerze plemienia.${warn ? ' ' + warn : ''}`, 'SuccessMessage');
 	}
 
 	const ready = page.allowed && !page.conflict;
@@ -245,11 +256,13 @@
 	panel.innerHTML = `
 		<div style="display:flex;justify-content:space-between"><b>${NAME} <small style="font-weight:normal">${VERSION}</small></b><a href="#" title="Zamknij" style="text-decoration:none">✕</a></div>
 		<div style="margin:6px 0">Strona: <b></b><br><span></span></div>
+		<div id="${NS}_warn" style="margin:0 0 6px;color:#a00000;display:none"></div>
 		${ready ? '<button type="button" class="btn">Kopiuj</button>' : ''}
 		<div style="margin-top:6px;font-size:11px">Kopia zawiera tylko treść tej strony, bez czatu, menu, skryptów i tokenów sesji. Nic nie jest wysyłane. Wklej ją w planerze plemienia.</div>`;
 	panel.querySelectorAll('div')[1].querySelector('b').textContent = [page.screen, page.mode].filter(Boolean).join(' / ') || 'strona gry';
 	panel.querySelectorAll('div')[1].querySelector('span').textContent = note;
-	if (ready) { panel.querySelector('button').addEventListener('click', copyPage); }
+	const showWarn = text => { const box = panel.querySelector(`#${NS}_warn`); box.textContent = text; box.style.display = text ? '' : 'none'; };
+	if (ready) { showWarn(ageNote(loadClock())); panel.querySelector('button').addEventListener('click', copyPage); }
 	panel.querySelector('a').addEventListener('click', e => { e.preventDefault(); panel.remove(); });
 	rootOf(document).prepend(panel);
 })();
