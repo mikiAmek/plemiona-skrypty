@@ -1,5 +1,5 @@
 /*
- * Kopiuj Stronę v1.0.4
+ * Kopiuj Stronę v1.0.5
  * Autor: Mavionis
  *
  * Kopiuje do schowka dane otwartej strony gry, żeby gracz mógł je sam wkleić do planera plemienia
@@ -29,7 +29,7 @@
 	'use strict';
 
 	const NAME = 'Kopiuj Stronę';
-	const VERSION = 'v1.0.4';
+	const VERSION = 'v1.0.5';
 	const FORMAT = 'nexus-page-v1';
 	const NS = 'KopiujStrone';
 	const TOKEN = /((?:[?&](?:amp;)?|\\u0026)(?:h|csrf|hash)=)[^&"'\s<>#\\]*/gi;  // tokeny w adresach
@@ -340,8 +340,11 @@
 
 	const ready = page.allowed && !page.conflict;
 	const paged = rootOf(document).querySelector('.paged-nav-item');
+	// Podpowiedź, którą zakładkę otworzyć, gdy ekran jest obsługiwany, ale wybrany widok nie.
+	const HINTS = { statue: 'Na Posągu wybierz przegląd wszystkich rycerzy.', ally: 'W plemieniu otwórz Planer podbojów (rezerwacje) albo Kontrakty.', flags: 'Przy flagach otwórz przegląd flag.',
+		am_village: 'W Menedżerze konta otwórz kolejkę budowy albo szablony budowy.', overview_villages: 'W Przeglądzie wybierz Wojska, Rozkazy, Nadchodzące, Produkcję, Budynki albo Grupy.' };
 	const note = !page.allowed
-		? 'Tej strony planer nie czyta, więc skrypt jej nie kopiuje. Otwórz np. Przegląd → Wojska, Rozkazy, Nadchodzące, Produkcja, Grupy, Relikty albo raport.'
+		? `Tej strony planer nie czyta, więc skrypt jej nie kopiuje. ${HINTS[page.screen] || 'Otwórz np. Przegląd → Wojska, Rozkazy, Nadchodzące, Produkcja, Grupy, Relikty albo raport.'}`
 		: page.conflict ? 'Dane strony są sprzeczne (np. adres, zakładka i zaznaczona grupa wskazują różne widoki). Odśwież stronę (F5) i uruchom skrypt ponownie.'
 			: paged ? 'Lista ma kilka podstron – wybierz „wszystkie” albo skopiuj każdą osobno.' : '';
 	const panel = document.createElement('div');
