@@ -1,5 +1,5 @@
 /*
- * Planer v2.9.2
+ * Planer v2.9.3
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -31,7 +31,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer', 'Attack Planner (Planer)');
-	const VERSION = 'v2.9.2';
+	const VERSION = 'v2.9.3';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 	const TROOPS = UNITS.filter(n => n !== 'snob');   // szlachciców ustawia osobne pole z liczbą
@@ -445,7 +445,7 @@
 		if (!$('#' + NS + '_css').length) {
 			$('head').append(`<style id="${NS}_css">#${NS} label{display:inline;margin:0 6px 0 0;white-space:nowrap}#${NS} input{vertical-align:middle}
 				#${NS} small{color:#5a4a2a}#${NS} td.num{text-align:right}#${NS} .pk-late{color:#999;text-decoration:line-through}
-				#${NS} .pk-soon{color:#b00;font-weight:bold}#${NS} .pk-zero{color:#ccc}#${NS} .pk-rest{color:#999}#${NS} .pk-off{font-weight:bold}#${NS} .pk-units{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 4px 0}#${NS} .pk-unit{margin:0;padding:4px 7px;border:1px solid #c1a264;border-radius:3px;background:#fff5da;cursor:pointer;line-height:0}#${NS} .pk-unit img{opacity:.35}#${NS} .pk-unit input,#${NS} .pk-preset input{position:absolute;opacity:0;width:0;height:0;margin:0}#${NS} .pk-unit:has(:checked){background:#c4f0a8;border-color:#4a8a1e}#${NS} .pk-unit:has(:checked) img{opacity:1}#${NS} .pk-preset{margin:0 0 0 6px}#${NS} .pk-preset span{cursor:pointer;color:#603000;font-weight:bold;padding:1px 6px;border:1px solid #c1a264;border-radius:3px;background:#fff5da}#${NS} .pk-preset :checked+span{background:#c4f0a8;border-color:#4a8a1e}#${NS} .pk-tick{display:none;color:#060}#${NS} .pk-done .pk-tick{display:inline}#${NS} tr.pk-donerow td{opacity:.5}#${NS} .pk-list{overflow:auto;max-height:420px}#${NS} .pk-on{background:#c4f0a8;border-radius:3px}#${NS} .pk-wait{opacity:.35;pointer-events:none}#${NS}_clock,#${NS} .pk-time{font-variant-numeric:tabular-nums}
+				#${NS} .pk-soon{color:#b00;font-weight:bold}#${NS} .pk-zero{color:#ccc}#${NS} .pk-rest{color:#999}#${NS} .pk-off{font-weight:bold}#${NS} .pk-units{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 4px 0}#${NS} .pk-unit{margin:0;padding:4px 7px;border:1px solid #c1a264;border-radius:3px;background:#fff5da;cursor:pointer;line-height:0}#${NS} .pk-unit img{opacity:.35}#${NS} .pk-unit input,#${NS} .pk-preset input{position:absolute;opacity:0;width:0;height:0;margin:0}#${NS} .pk-unit:has(:checked){background:#c4f0a8;border-color:#4a8a1e}#${NS} .pk-unit:has(:checked) img{opacity:1}#${NS} .pk-preset{margin:0 0 0 6px}#${NS} .pk-preset span{cursor:pointer;color:#603000;font-weight:bold;padding:1px 6px;border:1px solid #c1a264;border-radius:3px;background:#fff5da}#${NS} .pk-preset :checked+span{background:#c4f0a8;border-color:#4a8a1e}#${NS} .pk-tick{display:none;color:#060}#${NS} .pk-done .pk-tick{display:inline}#${NS} tr.pk-donerow td{opacity:.5}#${NS} .pk-list{overflow:auto;max-height:420px}#${NS} .pk-on{color:#2e8b00}#${NS} .pk-wait{opacity:.35;pointer-events:none}#${NS}_clock,#${NS} .pk-time{font-variant-numeric:tabular-nums}
 				@media (pointer: coarse) { #${NS} .pk-list{width:0;min-width:100%} }#${NS} .pk-list th{position:sticky;top:0;z-index:1}#${NS} .pk-list td{white-space:nowrap;padding:1px 4px}#${NS} .pk-list tr:nth-child(odd) td{background:#fff5da}#${NS} .pk-list tr td.pk-off{background:#c4f0a8}#${NS} .pk-list tr:hover td{background:#f4d58a}
 				@media (max-width: 700px) {
 					#${NS}{padding:4px !important;font-size:13px}
