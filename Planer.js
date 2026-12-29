@@ -1,5 +1,5 @@
 /*
- * Planer v2.5.3
+ * Planer v2.6.0
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -18,9 +18,8 @@
  * ofensywne (domyślnie), defensywne, wszystkie albo własny wybór. Link otwiera Plac z wpisanymi wojskami –
  * atak klikasz sam. Rozpiska BB: off i jego szlachcice w jednym wierszu.
  * Wejście: dwa okienka – data (domyślnie dzisiaj, sama przechodzi na jutro, gdy godzina już minęła) i godzina.
- * W Klinie godzinę wpisujesz ręcznie albo wklejasz listę ataków – po wklejeniu sama wpisze się godzina ostatniego
- * grubego z karety (ostatni z serii ataków z jednej wioski co ≤ 1 s), a bez karety – ostatniego ataku
- * (jeden atak = jego godzina). Ataki widoczne na stronie skrypt tylko pokazuje – godzinę wybierasz kliknięciem.
+ * W Klinie godzina wpisuje się sama z karety widocznej na stronie albo po wklejeniu ataków: środek między dwoma ostatnimi
+ * szlachcicami karety (ataki co ≤ 1 s); bez karety – godzina ostatniego ataku. Inną przerwę w karecie wybierasz kliknięciem.
  * Lista pokazuje tylko wioski, które zdążą na podaną godzinę; gdy czas wysyłki minie, wiersz po minucie znika.
  * Jedna linia na wioskę, najbliższa wysyłka na górze; otwarte ataki są odhaczane (skrypt nie wie, czy atak naprawdę wysłano).
  * Teksty: po polsku na polskich światach, po angielsku na pozostałych.
@@ -32,7 +31,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer', 'Attack Planner (Planer)');
-	const VERSION = 'v2.5.3';
+	const VERSION = 'v2.6.0';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 	const TROOPS = UNITS.filter(n => n !== 'snob');   // szlachciców ustawia osobne pole z liczbą
@@ -103,13 +102,20 @@
 		return `${date} ${pad(m[4])}:${m[5]}:${m[6]}:${(m[7] || '').padEnd(3, '0')}`;
 	}
 	// jeden wklejony atak → { coords: wioska atakująca, text: godzina }; Przegląd > Przybywające (cel, potem pochodzenie) albo prośba o wsparcie
-	function parseIncoming(line) {
-		const m = String(line).match(INCOMING_RE);
+	const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+	// angielska data z prośby o wsparcie: „Dec 29, 2026  15:51:55:755” → „29.12.2026 15:51:55:755”
+	const plainDate = line => String(line).replace(/\b([A-Z][a-z]{2})[a-z]*\.? (\d{1,2}), (\d{4})/g, (all, mon, day, year) => {
+		const i = MONTHS.indexOf(mon);
+		return i < 0 ? all : `${pad(day)}.${pad(i + 1)}.${year}`;
+	});
+	function parseIncoming(raw) {
+		const line = plainDate(raw);
+		const m = line.match(INCOMING_RE);
 		if (m) {
 			const year = m[4].length === 2 ? 2000 + Number(m[4]) : Number(m[4]);
 			return { coords: m[1], text: `${m[2]}.${m[3]}.${year} ${pad(m[5])}:${m[6]}:${m[7]}:${m[8].padEnd(3, '0')}` };
 		}
-		const text = relativeTime(String(line)), all = String(line).match(/\(\d{1,3}\|\d{1,3}\)/g);
+		const text = relativeTime(line), all = line.match(/\(\d{1,3}\|\d{1,3}\)/g);
 		return text && all ? { coords: all[all.length - 1].slice(1, -1), target: all.length > 1 ? all[0].slice(1, -1) : '', text } : null;
 	}
 	// zwraca { text: „19.11.2026 10:22:55:237”, kareta: bool } – ostatni gruby z karety, a bez karety ostatni atak; albo null
@@ -117,12 +123,12 @@
 	function lastNobleFromLines(lines, target) {
 		const cmds = lines.map(parseIncoming).filter(c => c && (!c.target || c.target === `${target.x}|${target.y}`)).map(c => Object.assign(c, { t: parseLanding(c.text) })).filter(c => c.t !== null).sort((a, b) => a.t - b.t);
 		// atak należy do karety, gdy wchodzi ≤ 1 s po poprzednim z tej samej wioski; bierzemy ostatni taki
-		let last = null;
+		let last = null, before = null;
 		cmds.forEach((c, i) => {
 			const prev = cmds.slice(0, i).reverse().find(p => p.coords === c.coords);
-			if (prev && c.t - prev.t <= KARETA_GAP_MS) { last = c; }
+			if (prev && c.t - prev.t <= KARETA_GAP_MS) { last = c; before = prev; }
 		});
-		if (last) { return { text: last.text, kareta: true }; }
+		if (last) { return { text: betweenNobles(before, last), kareta: true }; }
 		return cmds.length ? { text: cmds[cmds.length - 1].text, kareta: false } : null;
 	}
 	// ataki widoczne na bieżącej stronie – czytane dopiero po uruchomieniu skryptu, wybór godziny kliknięciem
@@ -140,7 +146,7 @@
 		});
 		$('#content_value tr').each(function () {
 			if ($(this).find('tr').length || $(this).closest('#commands_incomings').length) { return; }   // tylko najniższe wiersze
-			const line = $(this).text().replace(/\s+/g, ' ');
+			const line = plainDate($(this).text().replace(/\s+/g, ' '));
 			if (!INCOMING_RE.test(line)) { return; }
 			const { coords, text } = parseIncoming(line);
 			const t = parseLanding(text);
@@ -155,6 +161,17 @@
 		});
 		return groups.sort((a, b) => a[a.length - 1].t - b[b.length - 1].t);
 	}
+
+	// klin ma wejść przed późniejszym z dwóch szlachciców: środek przerwy między nimi (bez przerwy – godzina późniejszego)
+	const betweenNobles = (a, b) => (b.t - a.t >= 2 ? fmtTime(Math.floor((a.t + b.t) / 2), true) : b.text);
+	// miejsca na klin w karecie: 1–2, 2–3, 3–4…
+	const trainGaps = g => g.slice(1).map((b, i) => ({ label: `${i + 1}–${i + 2}`, text: betweenNobles(g[i], b) }));
+	// najbliższa kareta widoczna na stronie, która jeszcze nie weszła; klin domyślnie przed ostatnim szlachcicem
+	function findTrain() {
+		const g = readPageIncomings().find(x => x.length > 1 && x[x.length - 1].t > nowMs());
+		return g ? trainGaps(g).pop() : null;
+	}
+	const gapInfo = label => tx(`rozpoznana kareta: klin wejdzie między szlachcicem ${label}`, `noble train found: snipe lands between nobles ${label}`);
 
 	const lastNobleTime = (pasted, target) => lastNobleFromLines(String(pasted || '').split('\n'), target);
 
@@ -361,9 +378,23 @@
 		return groups.map(g => {
 			const last = g[g.length - 1];
 			const from = last.key ? ` ${tx('z', 'from')} ${last.key}` : '';
-			const label = g.length > 1 ? `${tx('Kareta', 'Noble train')} (${g.length})${from} – ${tx('ostatni gruby', 'last noble')} ${last.text.slice(11)}` : `${esc(last.name || tx('Atak', 'Attack'))} – ${last.text.slice(11)}`;
-			return `<a href="#" class="${NS}_ownpick" data-time="${esc(last.text)}">${label}</a> <small>${last.text.slice(0, 10)}</small>`;
+			const pick = (text, name, info) => `<a href="#" class="${NS}_ownpick" data-time="${esc(text)}" data-info="${esc(info)}">${name}</a>`;
+			if (g.length > 1) {
+				return `<b>${tx('Kareta', 'Noble train')} (${g.length})${from}</b> ${last.text.slice(0, 10)} ${g[0].text.slice(11)} – ${last.text.slice(11)}<br>${tx('wejście klina między szlachcicem', 'snipe between nobles')}: `
+					+ trainGaps(g).map(x => pick(x.text, `[${x.label}]`, gapInfo(x.label))).join(' ');
+			}
+			return `${pick(last.text, `${esc(last.name || tx('Atak', 'Attack'))} – ${last.text.slice(11)}`, tx('z ataków na wioskę', 'from the attacks on the village'))} <small>${last.text.slice(0, 10)}</small>`;
 		}).join('<br>') + `<br><small>${tx('Kliknij, żeby wpisać godzinę.', 'Click to fill in the time.')}</small>`;
+	}
+	// Klin: wpisz godzinę z karety widocznej na stronie
+	function fillTrain(state, s) {
+		const train = findTrain();
+		if (!train) {
+			state.info = readPageIncomings().length ? tx('nie widzę karety – wybierz atak z listy albo wpisz godzinę', 'no noble train found – pick an attack from the list or enter the time') : '';
+			return s;
+		}
+		state.ldate = splitLanding(train.text)[0]; state.dateManual = true; state.info = gapInfo(train.label);
+		return Object.assign({}, s, { landing: train.text });
 	}
 	function render(state) {
 		const { s, target, groups } = state;
@@ -400,12 +431,12 @@
 					<tr><td style="width:170px">${tx(`Rodzaj`, `Type`)}</td><td>
 						<label><input type="radio" name="${NS}_mode" value="atak" ${s.mode === 'atak' ? 'checked' : ''}> <b>${tx('Atak', 'Attack')}</b></label> <small class="pk-hint">${tx(`– off z każdej wioski o tej samej godzinie: sam off albo kareta (off + szlachcice z tej samej wioski)`, `– a nuke from every village arriving at the same time: nuke only or a noble train (nuke + nobles from the same village)`)}</small><br>
 						<label><input type="radio" name="${NS}_mode" value="klin" ${s.mode === 'klin' ? 'checked' : ''}> <b>${tx('Klin', 'Snipe')}</b></label> <small class="pk-hint">${tx(`– wojsko z każdej wioski wchodzi pomiędzy grube: na godzinę ataku przychodzącego`, `– troops from every village land between the nobles: at the time of the incoming attack`)}</small></td></tr>
-					<tr><td>${s.mode === 'klin' ? tx('Atak przychodzący', 'Incoming attack') : tx('Wejście offa', 'Arrival')}</td><td>
+					<tr><td>${s.mode === 'klin' ? tx('Wejście klina', 'Snipe arrival') : tx('Wejście offa', 'Arrival')}</td><td>
 						<input type="text" id="${NS}_ldate" value="${esc(state.ldate || todayStr())}" placeholder="${tx('dd.mm.rrrr', 'dd.mm.yyyy')}" style="width:80px" title="${tx('data (czas serwera)', 'date (server time)')}">
 						<input type="text" id="${NS}_ltime" value="${esc(splitLanding(s.landing)[1])}" placeholder="${tx('gg:mm:ss:mmm', 'hh:mm:ss:mmm')}" style="width:95px" title="${tx('godzina gg:mm:ss:mmm (czas serwera)', 'time hh:mm:ss:mmm (server time)')}">
 						<small class="pk-hint">${tx(`– data i godzina (czas serwera), ms opcjonalnie`, `– date and time (server time), ms optional`)}</small>
-						<span class="pk-klinonly"><small id="${NS}_fetchinfo" style="margin-left:4px"></small><br>
-						<textarea id="${NS}_incomings" rows="3" style="width:98%;margin-top:4px" placeholder="${tx(`Nie musisz nic wklejać – możesz wpisać godzinę wyżej. Jeśli chcesz: zaznacz i skopiuj wiersze ataków z Przeglądy > Przybywające i wklej je tutaj. Wpisze się godzina ostatniego szlachcica z karety, a bez karety – ostatniego ataku.`, `Optional – you can just enter the time above. Or select and copy the attack rows from Overviews > Incoming and paste them here. The time of the last noble of the train is filled in, or of the last attack if there is no train.`)}"></textarea>
+						<span class="pk-klinonly"><small id="${NS}_fetchinfo" style="margin-left:4px;font-weight:bold">${esc(state.info || '')}</small><br>
+						<textarea id="${NS}_incomings" rows="3" style="width:98%;margin-top:4px" placeholder="${tx(`Nie musisz nic wklejać – możesz wpisać godzinę wyżej. Jeśli chcesz: zaznacz i skopiuj wiersze ataków z Przeglądy > Przybywające albo prośbę o wsparcie i wklej je tutaj. Wpisze się godzina między dwoma ostatnimi szlachcicami karety, a bez karety – ostatniego ataku.`, `Optional – you can just enter the time above. Or select and copy the attack rows from Overviews > Incoming or a support request and paste them here. The time between the last two nobles of the train is filled in, or of the last attack if there is no train.`)}"></textarea>
 						<small style="color:#b00">${tx(`<b>Uwaga:</b> ataki wchodzące jeden po drugim w odstępie do 1 s skrypt traktuje jak karetę –
 						kilka offów w małym odstępie też może tak wyglądać. Sprawdź godziny ataków.`,
 						`<b>Note:</b> attacks arriving one after another within 1 s are treated as a noble train – several close nukes may look the same. Check the arrival times.`)}</small></span></td></tr>
@@ -470,7 +501,10 @@
 				if (isOwn) { remember(); } else { $(`input[name=${NS}_preset][value=custom]`).prop('checked', true); }
 			}
 			let next = read();
-			if (next.mode !== state.s.mode) { next = switchMode(Object.assign({}, next, { mode: state.s.mode }), next.mode); }
+			if (next.mode !== state.s.mode) {
+				next = switchMode(Object.assign({}, next, { mode: state.s.mode }), next.mode);
+				if (next.mode === 'klin') { next = fillTrain(state, next); }
+			}
 			if (!modeChanged && JSON.stringify(next) === JSON.stringify(state.s)) { return; }   // samo wyjście z pola: nie odświeżaj, bo przepadłoby kliknięcie w atak
 			state.s = next; storageSet('ustawienia', state.s);
 			$(`#${NS}_reservebox`).toggle(state.s.nobles === 0);
@@ -506,7 +540,7 @@
 			const [d, tm] = splitLanding(t);
 			$(`#${NS}_ldate`).val(d); $(`#${NS}_ltime`).val(tm);
 			state.ldate = d; state.dateManual = true;
-			info.text(found.kareta ? tx('z karety (ostatni szlachcic)', 'from the noble train (last noble)') : tx('z ataków – brak karety, wzięty ostatni atak', 'no noble train – last attack used'));
+			info.text(found.kareta ? tx('z karety: między dwoma ostatnimi szlachcicami', 'noble train: between the last two nobles') : tx('z ataków – brak karety, wzięty ostatni atak', 'no noble train – last attack used'));
 			state.s = read(); storageSet('ustawienia', state.s);
 			draw(state);
 		};
@@ -520,7 +554,8 @@
 			const [d, tm] = splitLanding(String($(this).data('time')));
 			$(`#${NS}_ldate`).val(d); $(`#${NS}_ltime`).val(tm);
 			state.ldate = d; state.dateManual = true;
-			$(`#${NS}_fetchinfo`).text(tx('z ataków na wioskę', 'from the attacks on the village'));
+			state.info = String($(this).data('info'));
+			$(`#${NS}_fetchinfo`).text(state.info);
 			state.s = read(); storageSet('ustawienia', state.s);
 			draw(state);
 		});
@@ -580,7 +615,7 @@
 		const villages = state.villages.filter(v => v.x !== target.x || v.y !== target.y);   // z wioski celu nie da się wysłać do niej samej
 		const out = $(`#${NS}_out`);
 		const landing = parseLanding(s.landing);
-		if (!s.landing) { out.html(`<p>${s.mode === 'klin' ? tx('Wpisz godzinę ataku przychodzącego.', 'Enter the time of the incoming attack.') : tx('Wpisz godzinę wejścia offa.', 'Enter the arrival time.')}</p>`); return; }
+		if (!s.landing) { out.html(`<p>${s.mode === 'klin' ? tx('Wpisz godzinę wejścia klina.', 'Enter the arrival time of the snipe.') : tx('Wpisz godzinę wejścia offa.', 'Enter the arrival time.')}</p>`); return; }
 		if (landing === null) { out.html(`<p style="color:#b00"><b>${tx('Godzina wejścia: wpisz np. 27.11.2026 20:15:30:000', 'Arrival: enter e.g. 27.11.2026 20:15:30:000')}</b></p>`); return; }
 		const cmdHeads = `<th>${tx('Czas wyjścia', 'Send at')}</th><th>${tx('Za', 'In')}</th><th>${tx('Rozkaz', 'Command')}</th>`;
 		const heads = unitHeads().map(n => `<th><img src="${image_base}unit/unit_${n}.webp" title="${UNIT_NAME[n]}" alt="${LABEL[n]}"></th>`).join('');
@@ -663,9 +698,14 @@
 		$('#' + NS).remove();   // drugi start: stary panel nie może mieszać się z odczytem strony
 		const target = readTarget();
 		if (!target) { notify(`${NAME}: ${tx(`otwórz stronę informacji o wiosce celu albo okno swojej wioski i uruchom skrypt ponownie.`, `open the info page of the target village or the overview of your own village and run the script again.`)}`, 'ErrorMessage'); return; }
-		const s = target.own ? switchMode(loadSettings(), 'klin') : loadSettings();
-		const [speeds, data] = await Promise.all([unitSpeeds(), loadVillages(s.group)]);
-		render({ s, target, speeds, villages: data.villages, groups: data.groups });
+		const saved = loadSettings();
+		const [speeds, data] = await Promise.all([unitSpeeds(), loadVillages(saved.group)]);
+		// kareta na własną wioskę: od razu Klin z gotową godziną (na cudzej wiosce mogą to być własne ataki, więc trybu nie zmieniamy)
+		const owner = ($('#content_value a[href*="screen=info_player"]').first().attr('href') || '').match(/[?&]id=(\d+)/);
+		const own = target.own || (owner && owner[1] === String(game_data.player.id));
+		const state = { target, speeds, villages: data.villages, groups: data.groups };
+		const s = target.own || (own && findTrain()) ? switchMode(saved, 'klin') : saved;
+		render(Object.assign(state, { s: s.mode === 'klin' ? fillTrain(state, s) : s }));
 	}
 
 	if (Date.now() - (window[NS + '_lastRun'] || 0) < 500) { return; } // gra potrafi wykonać skrót dwa razy naraz
