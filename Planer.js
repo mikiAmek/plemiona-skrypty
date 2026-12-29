@@ -1,5 +1,5 @@
 /*
- * Planer v2.4.5
+ * Planer v2.4.6
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -32,7 +32,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer', 'Attack Planner (Planer)');
-	const VERSION = 'v2.4.5';
+	const VERSION = 'v2.4.6';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 	const POP = { spear: 1, sword: 1, axe: 1, archer: 1, spy: 2, light: 4, marcher: 5, heavy: 6, ram: 5, catapult: 8, knight: 10, snob: 100 };
@@ -245,7 +245,8 @@
 	// jednostki w offie: gotowy wybór albo własny (zaznaczenia schowane pod „inne jednostki”)
 	const OFF_UNITS = ['axe', 'light', 'marcher', 'heavy', 'ram', 'catapult'];
 	const DEFF_UNITS = ['spear', 'sword', 'archer', 'heavy'];
-	const offUnitsOf = s => (s.preset === 'all' ? UNITS.filter(n => n !== 'snob' && n !== 'knight')
+	const offUnitsOf = s => (s.preset === 'all' ? UNITS.filter(n => n !== 'snob')   // liczbę szlachciców ustawia osobne pole
+		
 		: s.preset === 'custom' ? s.offUnits : s.preset === 'deff' ? DEFF_UNITS : OFF_UNITS);
 	const travelMs = (dist, speed) => Math.round(dist * speed * 60) * 1000;   // gra zaokrągla do pełnej sekundy
 
