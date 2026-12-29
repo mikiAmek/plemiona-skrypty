@@ -1,5 +1,5 @@
 /*
- * Planer v2.7.0
+ * Planer v2.7.1
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -31,7 +31,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer', 'Attack Planner (Planer)');
-	const VERSION = 'v2.7.0';
+	const VERSION = 'v2.7.1';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 	const TROOPS = UNITS.filter(n => n !== 'snob');   // szlachciców ustawia osobne pole z liczbą
@@ -666,7 +666,7 @@
 	// odliczanie: jedna pętla na stronę, tylko wyświetla czas
 	function tick() {
 		const now = nowMs();
-		$(`#${NS}_clock`).text(fmtTime(now));
+		$(`#${NS}_clock`).text(noMs(fmtTime(now)));
 		$(`#${NS} .pk-cmd`).each(function () {
 			const left = Number($(this).data('send')) - now;
 			if (left < -60000) {   // spóźnione znikają po minucie
