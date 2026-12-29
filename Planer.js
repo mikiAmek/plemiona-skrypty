@@ -1,5 +1,5 @@
 /*
- * Planer v2.4.4
+ * Planer v2.4.5
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -32,7 +32,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer', 'Attack Planner (Planer)');
-	const VERSION = 'v2.4.4';
+	const VERSION = 'v2.4.5';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 	const POP = { spear: 1, sword: 1, axe: 1, archer: 1, spy: 2, light: 4, marcher: 5, heavy: 6, ram: 5, catapult: 8, knight: 10, snob: 100 };
@@ -43,7 +43,7 @@
 		{ spear: 'Pikinier', sword: 'Miecznik', axe: 'Topornik', archer: 'Łucznik', spy: 'Zwiadowca', light: 'Lekki kawalerzysta', marcher: 'Łucznik na koniu', heavy: 'Ciężki kawalerzysta', ram: 'Taran', catapult: 'Katapulta', knight: 'Rycerz', snob: 'Szlachcic' },
 		{ spear: 'Spear fighter', sword: 'Swordsman', axe: 'Axeman', archer: 'Archer', spy: 'Scout', light: 'Light cavalry', marcher: 'Mounted archer', heavy: 'Heavy cavalry', ram: 'Ram', catapult: 'Catapult', knight: 'Paladin', snob: 'Nobleman' });
 	const DEFAULTS = {
-		mode: 'atak', landing: '', nobles: 4, reserve: 0, escort: { axe: 20, light: 20 }, minPop: 0, group: '0', preset: 'off',
+		mode: 'atak', landing: '', nobles: 4, reserve: 0, escortFirst: { axe: 100, light: 100 }, escort: { axe: 20, light: 20 }, minPop: 0, group: '0', preset: 'off',
 		offUnits: ['axe', 'light', 'marcher', 'heavy', 'ram', 'catapult']
 	};
 
@@ -162,10 +162,12 @@
 		const s = Object.assign({}, DEFAULTS, storageGet('ustawienia') || {});
 		s.nobles = Math.min(num(s.nobles, DEFAULTS.nobles), 10);
 		// eskorta szlachcica: { jednostka: liczba }; starsze ustawienia miały tylko escAxe / escLight
-		const e = s.escort && typeof s.escort === 'object' ? s.escort
-			: { axe: num(s.escAxe, 20), light: num(s.escLight, 20) };
-		s.escort = {};
-		ESCORT_UNITS.forEach(n => { const c = num(e[n], 0); if (c > 0) { s.escort[n] = c; } });
+		const saved = storageGet('ustawienia') || {};
+		const clean = e => { const out = {}; ESCORT_UNITS.forEach(n => { const c = num(e[n], 0); if (c > 0) { out[n] = c; } }); return out; };
+		s.escort = clean(s.escort && typeof s.escort === 'object' ? s.escort : { axe: num(s.escAxe, 20), light: num(s.escLight, 20) });
+		// do 2.4.4 rozwinięcie „własne” zerowało eskortę – takie puste ustawienie wraca do domyślnego
+		if (!saved.escortFirst && !Object.keys(s.escort).length) { s.escort = clean(DEFAULTS.escort); }
+		s.escortFirst = clean(s.escortFirst && typeof s.escortFirst === 'object' ? s.escortFirst : DEFAULTS.escortFirst);
 		delete s.escAxe; delete s.escLight;
 		s.reserve = Math.min(num(s.reserve, 0), 10);
 		s.minPop = num(s.minPop, 0);
@@ -247,12 +249,20 @@
 		: s.preset === 'custom' ? s.offUnits : s.preset === 'deff' ? DEFF_UNITS : OFF_UNITS);
 	const travelMs = (dist, speed) => Math.round(dist * speed * 60) * 1000;   // gra zaokrągla do pełnej sekundy
 
-	// wojska wioski po odjęciu eskorty k szlachciców; off z zaznaczonych jednostek
-	function villageInfo(v, target, s, speeds, k) {
+	// eskorta k szlachciców razem; withFirst: pierwszy ma własną (szlachcice wysyłani później, bez offa)
+	function escortTotal(s, k, withFirst) {
+		const sum = {};
+		if (k < 1) { return sum; }
+		const next = withFirst ? k - 1 : k;
+		ESCORT_UNITS.forEach(n => { const c = (withFirst ? s.escortFirst[n] || 0 : 0) + next * (s.escort[n] || 0); if (c > 0) { sum[n] = c; } });
+		return sum;
+	}
+	// wojska wioski po odjęciu tego, co ma zostać (keep); off z zaznaczonych jednostek
+	function villageInfo(v, target, s, speeds, keep) {
 		const u = v.units;
 		const dist = Math.hypot(v.x - target.x, v.y - target.y);
 		const left = Object.assign({}, u);
-		Object.keys(s.escort).forEach(n => { left[n] = (u[n] || 0) - k * s.escort[n]; });
+		Object.keys(keep).forEach(n => { left[n] = (u[n] || 0) - keep[n]; });
 		const off = {};
 		// szlachcic: w karecie dolicza go planKarety; bez karety wysyłamy jednego, bo w jednym ataku liczy się tylko jeden
 		const noble = s.mode === 'klin' || s.nobles === 0;
@@ -275,8 +285,9 @@
 	// tryb Atak: z każdej wioski off na tę samą godzinę
 	// reserve: przy samym offie zostaw w wiosce eskortę na tylu szlachciców (godzina liczona tempem offa)
 	function planAttacks(villages, target, s, speeds, landing, reserve = 0) {
+		const keep = escortTotal(s, reserve, true);
 		return villages.map(v => {
-			const i = villageInfo(v, target, s, speeds, reserve);
+			const i = villageInfo(v, target, s, speeds, keep);
 			return { v, dist: i.dist, off: i.pop > 0 ? { units: i.off, pop: i.pop, land: landing, send: landing - i.offTravel } : null };
 		}).filter(r => r.off && r.off.pop >= s.minPop).sort((a, b) => a.off.send - b.off.send);
 	}
@@ -288,7 +299,7 @@
 		const n = s.nobles;
 		const escOk = (v, k) => !Object.keys(s.escort).some(u => (v.units[u] || 0) < k * s.escort[u]);
 		return villages.filter(v => n > 0 && (v.units.snob || 0) >= n && escOk(v, n - 1)).map(v => {
-			const i = villageInfo(v, target, s, speeds, n - 1);
+			const i = villageInfo(v, target, s, speeds, escortTotal(s, n - 1, false));
 			const travel = Math.max(i.offTravel, i.nobleTravel);   // kareta idzie tempem szlachcica
 			const units = Object.assign({}, i.off, { snob: 1 });
 			const cmd = { kind: 'Kareta', units, pop: i.pop, land: landing, send: landing - travel };
@@ -315,17 +326,19 @@
 	}
 	// ---------- Panel ----------
 	const escortText = s => Object.keys(s.escort).map(n => `${s.escort[n]} ${LABEL[n]}`).join(' + ');
-	// skład eskorty ma znaczenie w karecie albo gdy przy samym offie zostawiamy wojska dla szlachciców
-	const escortShown = s => s.nobles > 1 || (s.nobles === 0 && s.reserve > 0);
-	const escortLabel = s => (s.nobles > 1 ? tx('eskorta każdego następnego szlachcica', 'escort of each further noble') : tx('eskorta jednego szlachcica', 'escort of one noble'));
-	// eskorta: Top i LK zawsze widoczne, pozostałe jednostki pod „własne”
-	function escortInputs(s) {
-		const box = n => `<label><input type="text" class="${NS}_esc" data-unit="${n}" value="${s.escort[n] || 0}" style="width:35px"> ${LABEL[n]}</label>`;
+	// składy eskort: first = pierwszy szlachcic (tylko przy samym offie), next = każdy następny
+	const ESCORTS = { first: 'escortFirst', next: 'escort' };
+	const escortKinds = s => ({ first: s.nobles === 0 && s.reserve > 0, next: s.nobles > 1 || (s.nobles === 0 && s.reserve > 1) });
+	const ESCORT_LABEL = { first: tx('pierwszy szlachcic', 'first noble'), next: tx('każdy następny szlachcic', 'each further noble') };
+	// Top i LK zawsze widoczne, pozostałe jednostki pod „własne”
+	function escortInputs(s, kind) {
+		const units = s[ESCORTS[kind]];
+		const box = n => `<label><input type="text" class="${NS}_esc" data-kind="${kind}" data-unit="${n}" value="${units[n] || 0}" style="width:35px"> ${LABEL[n]}</label>`;
 		const others = ESCORT_UNITS.filter(n => n !== 'axe' && n !== 'light' && game_data.units.includes(n));
-		const open = others.some(n => s.escort[n]);
-		return `${box('axe')} ${box('light')}
-			<a href="#" id="${NS}_escmore">[${tx('własne', 'custom')}${open ? ' ▲' : ' ▼'}]</a>
-			<span id="${NS}_escother" style="${open ? '' : 'display:none'}"><br>${others.map(box).join(' ')}</span>`;
+		const open = others.some(n => units[n]);
+		return `<span class="${NS}_escrow" data-kind="${kind}" style="${escortKinds(s)[kind] ? '' : 'display:none'}"><br>${ESCORT_LABEL[kind]}: ${box('axe')} ${box('light')}
+			<a href="#" class="${NS}_escmore">[${tx('własne', 'custom')}${open ? ' ▲' : ' ▼'}]</a>
+			<span class="${NS}_escother" style="${open ? '' : 'display:none'}"><br>${others.map(box).join(' ')}</span></span>`;
 	}
 	function pageIncomingsHtml() {
 		const groups = readPageIncomings();
@@ -387,8 +400,7 @@
 						<small class="pk-hint">${tx(`(0 = sam off; 1 = off ze szlachcicem; 2 i więcej = kareta)`, `(0 = nuke only; 1 = nuke with a noble; 2 or more = noble train)`)}</small>
 						<span id="${NS}_reservebox" style="${s.nobles === 0 ? '' : 'display:none'}"><br>${tx('zostaw w wiosce wojska na eskortę dla', 'keep troops in the village as escort for')}
 						<input type="text" id="${NS}_reserve" value="${s.reserve}" style="width:25px"> ${tx('szlachciców', 'nobles')} <small>${tx('(0 = wyślij wszystko)', '(0 = send everything)')}</small></span>
-						<span id="${NS}_escortbox" style="${escortShown(s) ? '' : 'display:none'}"><br><span id="${NS}_escortlabel">${escortLabel(s)}</span>:
-						${escortInputs(s)}</span></td></tr>
+						${escortInputs(s, 'first')}${escortInputs(s, 'next')}</td></tr>
 					<tr><td style="vertical-align:top">${s.mode === 'klin' ? tx('Wojska w klinie', 'Troops in the snipe') : tx('Wojska w offie', 'Troops in the attack')}</td><td>
 						<div class="pk-units">${unitBoxes}</div>
 						<small>${tx('kliknij wojska, które mają iść, albo wybierz', 'click the troops to send, or choose')}:</small> ${presets}
@@ -420,12 +432,17 @@
 			state.ldate = date;
 			return `${date} ${time}`;
 		};
+		const readEscort = kind => {
+			const e = {};
+			$(`.${NS}_esc[data-kind=${kind}]`).each(function () { const c = num(this.value, 0); if (c > 0) { e[this.dataset.unit] = c; } });
+			return e;
+		};
 		const read = () => ({
 			mode: $(`input[name=${NS}_mode]:checked`).val() || 'atak',
 			landing: readLanding(),
 			nobles: Math.min(num($(`#${NS}_nobles`).val(), DEFAULTS.nobles), 10),
 			reserve: Math.min(num($(`#${NS}_reserve`).val(), 0), 10),
-			escort: (() => { const e = {}; $(`.${NS}_esc`).each(function () { const c = num(this.value, 0); if (c > 0) { e[this.dataset.unit] = c; } }); return e; })(),
+			escortFirst: readEscort('first'), escort: readEscort('next'),
 			minPop: num($(`#${NS}_minpop`).val(), 0), group: String($(`#${NS}_group`).val()),
 			preset: $(`input[name=${NS}_preset]:checked`).val() || 'off',
 			offUnits: $(`.${NS}_unit`).filter(function () { return this.checked; }).map(function () { return this.value; }).get()
@@ -439,27 +456,21 @@
 			state.s = next; storageSet('ustawienia', state.s);
 			$(`#${NS}_reservebox`).toggle(state.s.nobles === 0);
 			$(`#${NS}_trainhint`).toggle(state.s.nobles > 1);
-			$(`#${NS}_escortbox`).toggle(escortShown(state.s));
-			$(`#${NS}_escortlabel`).text(escortLabel(state.s));
+			const kinds = escortKinds(state.s);
+			$(`#${NS} .${NS}_escrow`).each(function () { $(this).toggle(kinds[this.dataset.kind]); });
 			$(`#${NS} .${NS}_nq`).each(function () { $(this).css('font-weight', Number($(this).data('n')) === state.s.nobles ? 'bold' : ''); });
 			syncNoble();
 			if (modeChanged) { render(state); return; }
 			draw(state);
 		});
-		$('#' + NS).on('click', `#${NS}_escmore`, function (e) {
+		$('#' + NS).on('click', `.${NS}_escmore`, function (e) {
 			e.preventDefault();
-			const box = $(`#${NS}_escother`).toggle();
+			const box = $(this).siblings(`.${NS}_escother`).toggle();
 			$(this).text(box.is(':visible') ? tx('[własne ▲]', '[custom ▲]') : tx('[własne ▼]', '[custom ▼]'));
-			// rozwinięcie „własne” = własna eskorta od zera: Top i LK na 0
-			if (box.is(':visible')) { $(`.${NS}_esc[data-unit="axe"], .${NS}_esc[data-unit="light"]`).val(0).first().trigger('input'); }
 		});
 		// szybki wybór liczby szlachciców: 3 / 4 / 5 (albo wpisz dowolną w polu)
 		$('#' + NS).on('click', `.${NS}_nq`, function (e) {
 			e.preventDefault();
-			// wybór szlachciców: eskorta 20 Top + 20 LK; nie ruszamy jej, gdy otwarta jest własna eskorta
-			if (Number($(this).data('n')) > 0 && !$(`#${NS}_escother`).is(':visible')) {
-				$(`.${NS}_esc[data-unit="axe"], .${NS}_esc[data-unit="light"]`).val(20);
-			}
 			$(`#${NS}_nobles`).val($(this).data('n')).trigger('input');
 			$(`#${NS} .${NS}_nq`).css('font-weight', '').filter(this).css('font-weight', 'bold');
 		});
