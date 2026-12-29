@@ -1,5 +1,5 @@
 /*
- * Planer Monet v1.5.2
+ * Planer Monet v1.6.0
  * Autor: Mavionis
  *
  * Przegląd > Budynki: uruchom skrypt. (Na innym ekranie przenosi do Przeglądu > Budynki ze wszystkimi wioskami.)
@@ -8,6 +8,7 @@
  *  - sam wybiera, w których Pałacach bić monety: jak najmniej Pałaców (mniej flag do pilnowania, większe grupy),
  *    tak, żeby najdłuższa trasa kupców nie przekroczyła ustawionej (domyślnie 4,5 pola); reszta wysyła do najbliższego.
  *    Działa też, gdy Pałac jest prawie wszędzie.
+ *  - pokazuje czas kupców w jedną stronę (z prędkości świata) i pozwala ustawić największą liczbę Pałaców,
  *  - pomija wioski leżące daleko od wszystkich Pałaców (np. osobna wyspa),
  *  - układa wioski z Pałacem w ranking: gdzie założyć najlepszą flagę „Obniżenie kosztu monet” i gdzie Bonus flagi,
  *  - wskazuje, gdzie zbudować nowy Pałac, żeby najbardziej skrócić trasy (z wymaganiami: Ratusz 20, Kuźnia 20, Rynek 10).
@@ -17,7 +18,7 @@
 	'use strict';
 
 	const NAME = 'Planer Monet';
-	const VERSION = 'v1.5.2';
+	const VERSION = 'v1.6.0';
 	const NS = 'PlanerMonet';
 	const COIN = { wood: 28000, stone: 30000, iron: 25000 };   // koszt 1 monety bez flagi
 	const PACKAGE = 0.10;                                        // pakiet surowców: 10% pojemności spichlerza
@@ -25,7 +26,7 @@
 	const PALACE_REQ = { main: 20, smith: 20, market: 10 };
 	const REQ_NAMES = { main: 'Ratusz', smith: 'Kuźnia', market: 'Rynek' };
 
-	const DEFAULTS = { skip: '', useQueued: true, bonusMin: 6, choice: null, far: 4.5 };
+	const DEFAULTS = { skip: '', useQueued: true, bonusMin: 6, choice: null, far: 4.5, max: null };
 
 	// ---------- Narzędzia ----------
 	const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -38,6 +39,13 @@
 	const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 	const fmt = n => Math.round(n).toLocaleString('pl-PL');
 	const f1 = n => n.toFixed(1).replace('.', ',');
+	// Kupiec: 6 minut na pole podzielone przez prędkość świata; null = prędkość nieznana, wtedy pokazujemy same pola
+	let minPerField = null;
+	const time = d => {
+		const m = Math.round(d * minPerField);
+		return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
+	};
+	const withTime = d => f1(d) + (minPerField ? ` (${time(d)})` : '');
 	// pojemność spichlerza z poziomu (poziom 30 = 400 000)
 	const storageCap = lvl => (lvl > 0 ? Math.round(1000 * Math.pow(1.2294934, lvl - 1)) : 0);
 
@@ -46,6 +54,7 @@
 		s.bonusMin = Math.max(1, parseInt(s.bonusMin, 10) || DEFAULTS.bonusMin);
 		s.choice = Number(s.choice) || null;
 		s.far = Math.max(1, Number(String(s.far).replace(',', '.')) || DEFAULTS.far);
+		s.max = parseInt(s.max, 10) > 0 ? parseInt(s.max, 10) : null;
 		return s;
 	}
 
@@ -115,6 +124,43 @@
 		return { res, coins: Math.floor(Math.min(...per)) };
 	}
 
+	// Wybiera Pałace tak, żeby każda wioska miała któryś w zasięgu „limit”: jak najmniej Pałaców, a przy podanym max
+	// najwyżej tyle, żeby bez Pałacu w zasięgu zostało jak najmniej wiosek. Zwraca { palaces, left }.
+	function choosePalaces(villages, palaces, limit, max) {
+		const covers = palaces.map(p => villages.map((v, i) => (dist(v, p) <= limit + 1e-9 ? i : -1)).filter(i => i >= 0));
+		const near = villages.map(() => []);
+		covers.forEach((list, p) => list.forEach(i => near[i].push(p)));
+		const count = villages.map(() => 0), weight = villages.map(() => 1), moved = palaces.map(() => 0);
+		const used = new Set();
+		let left = villages.length;
+		const add = p => { used.add(p); covers[p].forEach(i => { if (!count[i]++) { left--; } }); };
+		const remove = p => { used.delete(p); covers[p].forEach(i => { if (!--count[i]) { left++; } }); };
+		const gain = p => covers[p].reduce((t, i) => t + (count[i] ? 0 : weight[i]), 0);
+		const loss = p => covers[p].reduce((t, i) => t + (count[i] === 1 ? weight[i] : 0), 0);
+		const top = (list, score) => list.reduce((b, p) => { const x = score(p); return !b || x > b.x || (x === b.x && moved[p] < moved[b.p]) ? { p, x } : b; }, null);
+		// start: po kolei Pałac, który obejmuje najwięcej jeszcze nieobjętych wiosek
+		while (left && used.size < (max || Infinity)) {
+			const b = top(palaces.map((_, p) => p).filter(p => !used.has(p)), gain);
+			if (!b || !b.x) { break; }
+			add(b.p);
+		}
+		let best = { set: [...used], left };
+		// ulepszanie: zdejmij najmniej potrzebny Pałac i dołóż inny tam, gdzie brakuje; wioski, które często zostają bez Pałacu, ważą więcej
+		for (let step = 1; step <= 3000 && used.size > 1; step++) {
+			if (left < best.left || (left === best.left && used.size < best.set.length)) { best = { set: [...used], left }; }
+			if (!left) { const b = top([...used], p => -loss(p)); remove(b.p); moved[b.p] = step; continue; }
+			const out = top([...used], p => -loss(p));
+			remove(out.p); moved[out.p] = step;
+			const open = count.map((c, i) => i).filter(i => !count[i]);
+			const i = open[(step * 7919) % open.length];
+			const b = top(near[i].filter(p => p !== out.p && !used.has(p)), gain) || out;
+			add(b.p); moved[b.p] = step;
+			count.forEach((c, k) => { if (!c) { weight[k]++; } });
+		}
+		if (left < best.left || (left === best.left && used.size < best.set.length)) { best = { set: [...used], left }; }
+		return { palaces: best.set.map(p => palaces[p]), left: best.left };
+	}
+
 	function analyse(villages, s) {
 		const skip = nameMatcher(s.skip);
 		const isPalace = v => v.palace || (s.useQueued && v.queuedPalace);
@@ -122,7 +168,7 @@
 		if (!allPalaces.length) { throw 'nie ma żadnej wioski z Pałacem.'; }
 		// wioski dalej niż s.far pól od każdego Pałacu nie biorą udziału (np. osobna wyspa)
 		const tooFar = villages.filter(v => !skip(v) && !isPalace(v) && Math.min(...allPalaces.map(p => dist(v, p))) > s.far);
-		const active = villages.filter(v => !skip(v) && !tooFar.includes(v));
+		let active = villages.filter(v => !skip(v) && !tooFar.includes(v));
 		// Warianty: ile Pałaców bije monety i jaka jest wtedy najdłuższa trasa kupców. Mniej Pałaców = mniej flag
 		// do pilnowania i większe grupy, ale dłuższe trasy i wolniejsze fale. Zdjęty Pałac wysyła surowce jak zwykła wioska.
 		const best = assign(active, allPalaces);
@@ -135,43 +181,35 @@
 			if (!old || d < old.longest - 1e-9) { variants.set(list.length, { palaces: list.slice(), longest: d }); }
 		};
 		keep(allPalaces);
-		// 1) zdejmowanie po kolei Pałacu, bez którego najdłuższa trasa rośnie najmniej
-		let cur = allPalaces.slice();
-		while (cur.length > 1) {
-			let pick = null;
-			cur.forEach(p => {
-				const r = assign(active, cur.filter(q => q !== p));
-				const d = r.longest ? r.longest.d : 0;
-				if (!pick || d < pick.d - 1e-9 || (Math.abs(d - pick.d) < 1e-9 && r.avg < pick.avg)) { pick = { p, d, avg: r.avg }; }
-			});
-			cur = cur.filter(q => q !== pick.p);
-			keep(cur);
+		// dla progów co 0,5 pola i dla samego „Kupcy najdalej”
+		for (let limit = Math.max(1, Math.ceil((best.longest ? best.longest.d : 0) * 2) / 2); limit < s.far; limit += 0.5) {
+			keep(choosePalaces(active, allPalaces, limit).palaces);
 		}
-		// 2) dla progów co 0,5 pola: po kolei Pałac, który obejmie najwięcej jeszcze nieobjętych wiosek
-		for (let limit = Math.ceil((best.longest ? best.longest.d : 0) * 2) / 2; limit <= s.far; limit += 0.5) {
-			const cover = [];
-			let left = active.slice();
-			while (left.length) {
-				let pick = null, got = [];
-				allPalaces.forEach(p => {
-					if (cover.includes(p)) { return; }
-					const inRange = left.filter(v => dist(v, p) <= limit + 1e-9);
-					if (inRange.length > got.length) { pick = p; got = inRange; }
-				});
-				if (!pick) { break; }
-				cover.push(pick);
-				left = left.filter(v => !got.includes(v));
-			}
-			if (!left.length) { keep(cover); }
-		}
+		keep(choosePalaces(active, allPalaces, s.far).palaces);
 		// tylko warianty, w których mniej Pałaców naprawdę wydłuża trasę mniej niż wariant z jeszcze mniejszą liczbą
 		const list = [...variants.entries()].map(([count, v]) => Object.assign({ count }, v)).sort((a, b) => b.count - a.count)
 			.filter((v, i, arr) => !arr.some(o => o.count < v.count && o.longest <= v.longest + 1e-9));
 		// zalecany: najmniej Pałaców, przy których żadna trasa nie przekracza „Kupcy najdalej”
 		const recommended = list[list.length - 1];
-		const chosen = list.find(v => v.count === s.choice) || recommended;
+		let chosen = list.find(v => v.count === s.choice && !(v.count > s.max && s.max)) || recommended;
+		// Za mało dozwolonych Pałaców, żeby objąć wszystkie wioski: zostaw poza planem jak najmniej wiosek
+		let limited = null;
+		if (s.max && chosen.count > s.max) {
+			const pick = choosePalaces(active, allPalaces, s.far, s.max).palaces;
+			const inRange = v => pick.some(p => dist(v, p) <= s.far + 1e-9);
+			const out = active.filter(v => !inRange(v));
+			// przy jakim zasięgu tyle Pałaców objęłoby wszystkie te wioski (co 0,5 pola)
+			let low = Math.floor(s.far * 2), high = low + 1;
+			const enough = half => choosePalaces(active, allPalaces, half / 2, s.max).left === 0;
+			while (!enough(high) && high < 2000) { low = high; high *= 2; }
+			while (high - low > 1) { const mid = (low + high) >> 1; if (enough(mid)) { high = mid; } else { low = mid; } }
+			limited = { out, need: high / 2 };
+			active = active.filter(inRange);
+			const r = assign(active, pick);
+			chosen = { count: pick.length, palaces: pick, longest: r.longest ? r.longest.d : 0 };
+		}
 		const palaces = chosen.palaces;
-		const resting = allPalaces.filter(p => !palaces.includes(p));
+		const resting = allPalaces.filter(p => !palaces.includes(p) && active.includes(p));
 		const now = assign(active, palaces);
 		// ranking: najwięcej surowców na falę → najlepsza flaga
 		const ranking = now.groups.map(g => {
@@ -186,7 +224,7 @@
 			return { c, after, takes: g.senders.length, missing };
 		}).sort((a, b) => (a.after.longest ? a.after.longest.d : 0) - (b.after.longest ? b.after.longest.d : 0) || a.after.avg - b.after.avg || b.takes - a.takes)
 			.slice(0, 5);
-		return { active, skipped: villages.length - active.length - tooFar.length, tooFar, palaces, resting, best, now, ranking, candidates, variants: list, recommended, chosen };
+		return { active, skipped: villages.filter(skip).length, tooFar, limited, palaces, resting, best, now, ranking, candidates, variants: list, recommended, chosen };
 	}
 
 	// ---------- Panel ----------
@@ -204,7 +242,10 @@
 					<tr><td style="width:210px">Pomiń wioski</td><td><input type="text" id="${NS}_skip" value="${esc(s.skip)}" style="width:220px" placeholder="np. 101-106">
 						<small>– opcjonalnie; te wioski nie biorą udziału. Wpisz numery z końca nazwy po przecinku: „7, 12” albo od–do: „101-106” (= wioski 101, 102 … 106)</small></td></tr>
 					<tr><td>Kupcy najdalej</td><td>do <input type="text" id="${NS}_far" value="${String(s.far).replace('.', ',')}" style="width:35px"> pól
+						${minPerField ? `= <input type="text" id="${NS}_min" value="${Math.round(s.far * minPerField)}" style="width:35px"> min w jedną stronę` : ''}
 						<small>– skrypt wybierze jak najmniej Pałaców, przy których żadna trasa nie będzie dłuższa. Mniej pól = szybsze fale, ale więcej Pałaców i flag; więcej pól = mniej Pałaców. Wioski dalej od każdego Pałacu pomijam</small></td></tr>
+					<tr><td>Najwięcej Pałaców</td><td><input type="text" id="${NS}_max" value="${s.max || ''}" style="width:35px" placeholder="–">
+						<small>– opcjonalnie, np. tyle, ile masz dobrych flag. Jeśli to za mało na wszystkie wioski, skrypt obejmie ich jak najwięcej, a resztę wypisze</small></td></tr>
 					<tr><td>Pałac w budowie</td><td><label><input type="checkbox" id="${NS}_queued" ${s.useQueued ? 'checked' : ''}> licz jak gotowy Pałac</label></td></tr>
 					<tr><td>Bonus flagi</td><td>gdy grupa ma co najmniej <input type="text" id="${NS}_bonus" value="${s.bonusMin}" style="width:30px"> wiosek wysyłających</td></tr>
 				</table>
@@ -215,14 +256,23 @@
 				skip: String($(`#${NS}_skip`).val()),
 				choice: (storageGet('ustawienia') || {}).choice || null,
 				far: Math.max(1, Number(String($(`#${NS}_far`).val()).replace(',', '.')) || DEFAULTS.far),
+				max: parseInt($(`#${NS}_max`).val(), 10) > 0 ? parseInt($(`#${NS}_max`).val(), 10) : null,
 				useQueued: $(`#${NS}_queued`).is(':checked'), bonusMin: Math.max(1, parseInt($(`#${NS}_bonus`).val(), 10) || DEFAULTS.bonusMin)
 			};
 			storageSet('ustawienia', cur);
 			try { $(`#${NS}_out`).html(results(analyse(villages, cur), cur)); }
 			catch (ex) { $(`#${NS}_out`).html(`<p style="color:#b00"><b>${esc(typeof ex === 'string' ? ex : 'błąd obliczeń.')}</b></p>`); if (typeof ex !== 'string') { console.error(NAME, ex); } }
 		};
-		$('#' + NS).on('change', `#${NS}_far`, () => { storageSet('ustawienia', Object.assign(loadSettings(), { choice: null })); });
-		$('#' + NS).on('input change', 'input:not([readonly])', redraw);
+		// pola i minuty to jedno ustawienie: zmiana jednego przelicza drugie
+		const number = id => Number(String($(`#${NS}_${id}`).val()).replace(',', '.')) || 0;
+		let timer = null;
+		$('#' + NS).on('input', 'input:not([readonly])', function () {
+			if (this.id === NS + '_far' && minPerField) { $(`#${NS}_min`).val(Math.round(number('far') * minPerField) || ''); }
+			if (this.id === NS + '_min') { $(`#${NS}_far`).val(String(Math.round(number('min') / minPerField * 100) / 100).replace('.', ',')); }
+			if ([NS + '_far', NS + '_min', NS + '_max'].includes(this.id)) { storageSet('ustawienia', Object.assign(loadSettings(), { choice: null })); }
+			clearTimeout(timer);
+			timer = setTimeout(redraw, 400); // licz dopiero, gdy gracz skończy pisać
+		});
 		$('#' + NS).on('click', `.${NS}_choose`, function (e) {
 			e.preventDefault();
 			storageSet('ustawienia', Object.assign(loadSettings(), { choice: Number($(this).data('count')) }));
@@ -247,44 +297,47 @@
 			return `<tr>
 				<td class="num">${i + 1}.</td><td><b>${tag(g.palace)}</b></td>
 				<td class="num">${g.senders.length || '<small>sama</small>'}</td>
-				<td class="num">${g.senders.length ? f1(g.far) : '–'}</td>
+				<td class="num">${g.senders.length ? f1(g.far) + (minPerField ? `<br><small>${time(g.far)}</small>` : '') : '–'}</td>
 				<td class="num">${fmt(g.base.res)}</td>
 				<td class="num">${fmt(g.base.coins)} → ${fmt(g.top.coins)}</td>
 				<td>${i === 0 ? '<b>najlepsza</b>' : `${i + 1}. najlepsza`}</td>
 				<td>${bonus ? `<b style="color:#060">TAK</b> <small>+${fmt(g.bonus.coins - g.top.coins)} monet/falę</small>` : '<small>nie</small>'}</td>
-				<td>${g.senders.length ? g.senders.slice().sort((p, q) => p.d - q.d).map(x => `${esc(x.v.name)} <small>(${f1(x.d)})</small>`).join(', ')
+				<td>${g.senders.length ? g.senders.slice().sort((p, q) => p.d - q.d).map(x => `${esc(x.v.name)} <small>(${f1(x.d)}${minPerField ? `, ${time(x.d)}` : ''})</small>`).join(', ')
 					+ ` <a href="#" class="${NS}_copy" data-coords="${g.senders.map(x => `${x.v.x}|${x.v.y}`).join(' ')}" title="współrzędne do „Dodaj współrzędne” w grupach ręcznych">[współrzędne]</a>` : '<small>tylko własne surowce</small>'}</td></tr>`;
 		}).join('');
 		const cand = a.candidates.map(x => `<tr>
 			<td><b>${esc(x.c.name)}</b> <small>${x.c.x}|${x.c.y}</small></td>
-			<td class="num">${f1(x.after.longest ? x.after.longest.d : 0)} <small>(teraz ${f1(L ? L.d : 0)})</small></td>
-			<td class="num">${f1(x.after.avg)} <small>(teraz ${f1(a.now.avg)})</small></td>
+			<td class="num">${withTime(x.after.longest ? x.after.longest.d : 0)} <small>teraz ${withTime(L ? L.d : 0)}</small></td>
+			<td class="num">${withTime(x.after.avg)} <small>teraz ${withTime(a.now.avg)}</small></td>
 			<td class="num">${x.takes}</td>
 			<td>${x.missing.length ? `<span style="color:#b00">brakuje: ${x.missing.join(', ')}</span>` : '<span style="color:#060">spełnia wymagania</span>'}</td></tr>`).join('');
 		const variants = a.variants.map(v => `<tr${v === a.chosen ? ' style="font-weight:bold"' : ''}>
-			<td class="num">${v.count}</td><td class="num">${f1(v.longest)}</td>
+			<td class="num">${v.count}</td><td class="num">${withTime(v.longest)}</td>
 			<td>${v === a.recommended ? '<b style="color:#060">zalecany</b>' : ''}</td>
-			<td>${v === a.chosen ? '✓ wybrany' : `<a href="#" class="${NS}_choose" data-count="${v.count}">wybierz</a>`}</td></tr>`).join('');
+			<td>${v === a.chosen ? '✓ wybrany' : a.limited || (s.max && v.count > s.max) ? '<small>ponad limit</small>' : `<a href="#" class="${NS}_choose" data-count="${v.count}">wybierz</a>`}</td></tr>`).join('');
 		return `
-			<details style="margin:8px 0 0 0" ${a.chosen !== a.recommended ? 'open' : ''}><summary style="cursor:pointer"><b>Ile Pałaców ma bić monety?</b>
-				<small>Wybrany wariant: ${a.chosen.count} Pałaców, najdłuższa trasa ${f1(a.chosen.longest)} pola – kliknij, żeby porównać</small></summary>
+			<details style="margin:8px 0 0 0" ${a.chosen !== a.recommended && !a.limited ? 'open' : ''}><summary style="cursor:pointer"><b>Ile Pałaców ma bić monety?</b>
+				<small>Wybrany wariant: ${a.chosen.count} Pałaców, najdłuższa trasa ${f1(a.chosen.longest)} pola${minPerField ? `, ${time(a.chosen.longest)}` : ''} – kliknij, żeby porównać</small></summary>
 				<table class="vis" style="margin-top:4px">
 					<tr><th>Pałaców</th><th>Najdłuższa trasa (pola)</th><th></th><th></th></tr>${variants}</table>
 				<small>Mniej Pałaców = mniej flag do pilnowania i większe grupy, ale dłuższe trasy kupców i wolniejsze fale.
 					Zalecany = najmniej Pałaców w zasięgu „Kupcy najdalej”.</small></details>
 			<p style="margin:8px 0 4px 0">Bij monety w <b>${a.palaces.length}</b> Pałacach, wysyłające: <b>${a.active.length - a.palaces.length}</b>${a.skipped ? `, pominięte: ${a.skipped}` : ''}.
 				${a.resting.length ? `<br>Pałace, które lepiej niech <b>wysyłają</b>, a nie biją: <b>${a.resting.length <= 12 ? a.resting.map(v => esc(v.name)).join(', ') : a.resting.length + ' wiosek'}</b> <small>– wysyłają surowce jak zwykłe wioski</small>` : ''}
-				${a.tooFar.length ? `<br>Za daleko od Pałaców, pomijam: <small>${a.tooFar.map(v => esc(v.name)).join(', ')}</small>` : ''}<br>
-				Najdłuższa trasa: <b>${L ? `${f1(L.d)} pola` : '–'}</b>${L ? ` <small>(${esc(L.v.name)} → ${esc(L.p.name)}) – to ona wyznacza tempo fal</small>` : ''}</p>
+				${a.tooFar.length ? `<br>Za daleko od Pałaców, pomijam: <small>${a.tooFar.map(v => esc(v.name)).join(', ')}</small>` : ''}
+				${a.limited ? `<br><span style="color:#b00">Przy limicie ${s.max} Pałaców poza zasięgiem zostają wioski: <b>${a.limited.out.length}</b>.</span>
+					Żeby objąć je wszystkie, ustaw „Kupcy najdalej” na ok. <b>${f1(a.limited.need)}</b>${minPerField ? ` pola (${time(a.limited.need)})` : ' pola'}.
+					<details style="margin:0"><summary style="cursor:pointer"><small>pokaż wioski poza zasięgiem</small></summary><small>${a.limited.out.map(v => esc(v.name)).join(', ')}</small></details>` : ''}<br>
+				Najdłuższa trasa: <b>${L ? `${f1(L.d)} pola${minPerField ? `, ${time(L.d)} w jedną stronę` : ''}` : '–'}</b>${L ? ` <small>(${esc(L.v.name)} → ${esc(L.p.name)}) – to ona wyznacza tempo fal</small>` : ''}</p>
 			<div style="overflow-x:auto"><table class="vis" style="width:100%">
 				<tr><th colspan="9">Gdzie bić monety, skąd brać surowce, jaka flaga</th></tr>
 				<tr><th>#</th><th>Bij monety w</th><th>Wiosek wysył.</th><th>Najdalej (pola)</th><th>Surowce/falę<br><small>każdego rodzaju</small></th>
-					<th>Monet/falę<br><small>bez flagi → fioletowa</small></th><th>Flaga</th><th>Bonus flagi<br><small>przy fioletowej</small></th><th>Pobieraj surowce z <small>(odległość)</small></th></tr>
+					<th>Monet/falę<br><small>bez flagi → z flagą</small></th><th>Flaga</th><th>Bonus flagi<br><small>dodatkowe monety</small></th><th>Pobieraj surowce z <small>(odległość)</small></th></tr>
 				${rank}
 			</table></div>
 			<p style="margin:4px 0 2px 0">Współrzędne wszystkich Pałaców do bicia (np. grupa „Monety”): <a href="#" class="${NS}_copy" data-coords="${a.ranking.map(g => `${g.palace.x}|${g.palace.y}`).join(' ')}">[współrzędne]</a></p>
 			<div id="${NS}_copybox" style="display:none;margin:2px 0"><input type="text" readonly style="width:95%"> <br><small>Skopiowane do schowka (jeśli przeglądarka pozwoliła) – wklej w Grupy &gt; Ręczne grupy &gt; „Dodaj współrzędne”.</small></div>
-			<p style="margin:4px 0 8px 0"><small>Najlepszą flagę „Obniżenie kosztu monet” zakładaj na 1. miejscu, drugą na 2. itd. Fala = pakiet surowców (10% spichlerza) w każdej wiosce grupy.
+			<p style="margin:4px 0 8px 0"><small>Najlepszą flagę „Obniżenie kosztu monet” zakładaj na 1. miejscu, drugą na 2. itd. Monety „z flagą” i z Bonusem liczę dla najlepszej, fioletowej flagi (−23%); słabsza da mniej. Fala = pakiet surowców (10% spichlerza) w każdej wiosce grupy.
 				Bonus flagi opłaca się przy intensywnych falach (ok. 30+ pakietów w 48 h); zmiana flagi kasuje bonus.</small></p>
 			<div style="overflow-x:auto"><table class="vis" style="width:100%">
 				<tr><th colspan="5">Gdzie zbudować nowy Pałac – 5 najlepszych miejsc</th></tr>
@@ -311,7 +364,18 @@
 		}
 		const villages = readVillages();
 		if (!villages.length) { notify(`${NAME}: nie znalazłem wiosek w tabeli budynków.`, 'ErrorMessage'); return; }
-		render(loadSettings(), villages);
+		loadSpeed().then(() => render(loadSettings(), villages));
+	}
+
+	// Prędkość świata nie zmienia się, więc pobieramy ją z gry raz i zapamiętujemy
+	function loadSpeed() {
+		const use = speed => { if (speed > 0) { minPerField = 6 / speed; } return speed > 0; };
+		if (use(Number(storageGet('predkosc')))) { return Promise.resolve(); }
+		return new Promise(done => {
+			$.ajax({ url: '/interface.php?func=get_config', dataType: 'xml', timeout: 5000 })
+				.done(xml => { const speed = Number($(xml).find('config > speed').text()); if (use(speed)) { storageSet('predkosc', speed); } })
+				.always(() => done());
+		});
 	}
 
 	if (Date.now() - (window[NS + '_lastRun'] || 0) < 500) { return; } // gra potrafi wykonać skrót dwa razy naraz
