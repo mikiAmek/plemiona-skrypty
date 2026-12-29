@@ -1,5 +1,5 @@
 /*
- * Planer Monet v1.6.3
+ * Planer Monet v1.6.4
  * Autor: Mavionis
  *
  * Przegląd > Budynki: uruchom skrypt. (Na innym ekranie przenosi do Przeglądu > Budynki ze wszystkimi wioskami.)
@@ -18,7 +18,7 @@
 	'use strict';
 
 	const NAME = 'Planer Monet';
-	const VERSION = 'v1.6.3';
+	const VERSION = 'v1.6.4';
 	const NS = 'PlanerMonet';
 	const COIN = { wood: 28000, stone: 30000, iron: 25000 };   // koszt 1 monety bez flagi
 	const PACKAGE = 0.10;                                        // pakiet surowców: 10% pojemności spichlerza
@@ -60,9 +60,11 @@
 		return s;
 	}
 
-	// „101-106, 002, Wioska 004” → test nazwy wioski (numer z końca nazwy albo cała nazwa)
+	// „500|500 501|502” → współrzędne; działa też numer z końca nazwy („7”, „101-106”) albo cała nazwa
 	function nameMatcher(text) {
-		const parts = String(text || '').split(/[,;\n]+/).map(p => p.trim()).filter(Boolean);
+		const coords = new Set();
+		const rest = String(text || '').replace(/(\d{1,3})\s*\|\s*(\d{1,3})/g, (m, x, y) => { coords.add(`${Number(x)}|${Number(y)}`); return ','; });
+		const parts = rest.split(/[,;\n]+/).map(p => p.trim()).filter(Boolean);
 		const ranges = [], names = [];
 		parts.forEach(p => {
 			const m = p.match(/^(\d+)\s*[-–]\s*(\d+)$/);
@@ -72,7 +74,7 @@
 		});
 		return v => {
 			const n = (v.name.match(/(\d+)\s*$/) || [])[1];
-			return names.includes(v.name.toLowerCase()) || (n !== undefined && ranges.some(([a, b]) => Number(n) >= a && Number(n) <= b));
+			return coords.has(`${v.x}|${v.y}`) || names.includes(v.name.toLowerCase()) || (n !== undefined && ranges.some(([a, b]) => Number(n) >= a && Number(n) <= b));
 		};
 	}
 
@@ -239,8 +241,8 @@
 				<h3 style="margin:0 0 6px 0">${NAME} <small>${VERSION}</small></h3>
 				<table class="vis" style="width:100%">
 					<tr><th colspan="2">Ustawienia</th></tr>
-					<tr><td style="width:210px">Pomiń wioski</td><td><input type="text" id="${NS}_skip" value="${esc(s.skip)}" style="width:220px">
-						<small>– możesz zostawić puste. Numery wiosek, których skrypt ma nie brać pod uwagę, po przecinku</small></td></tr>
+					<tr><td style="width:210px">Pomiń wioski</td><td><input type="text" id="${NS}_skip" value="${esc(s.skip)}" style="width:220px" placeholder="np. 500|500 501|502">
+						<small>– możesz zostawić puste. Wpisz współrzędne wiosek, których skrypt ma nie liczyć</small></td></tr>
 					<tr><td>Kupcy najdalej</td><td><input type="text" id="${NS}_far" value="${String(s.far).replace('.', ',')}" style="width:35px"> <span id="${NS}_farUnit"></span>${minPerField
 						? `, czyli <input type="text" id="${NS}_min" value="${Math.round(s.far * minPerField)}" style="width:35px"> min drogi w jedną stronę` : ''}
 						<small>– im bliżej, tym szybciej dochodzą surowce, ale potrzeba więcej Pałaców i flag</small></td></tr>
