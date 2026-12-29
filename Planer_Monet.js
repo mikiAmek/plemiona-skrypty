@@ -1,5 +1,5 @@
 /*
- * Planer Monet v1.8.2
+ * Planer Monet v1.9.0
  * Autor: Mavionis
  *
  * Przegląd > Budynki: uruchom skrypt. (Na innym ekranie przenosi do Przeglądu > Budynki ze wszystkimi wioskami.)
@@ -20,12 +20,12 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer Monet', 'Coin Planner (Planer Monet)');
-	const VERSION = 'v1.8.2';
+	const VERSION = 'v1.9.0';
 	const NS = 'PlanerMonet';
 	const PALACE_REQ = { main: 20, smith: 20, market: 10 };
 	const REQ_NAMES = tx({ main: 'Ratusz', smith: 'Kuźnia', market: 'Rynek' }, { main: 'Headquarters', smith: 'Smithy', market: 'Market' });
 
-	const DEFAULTS = { skip: '', useQueued: true, bonusMin: 6, far: 10, max: null };
+	const DEFAULTS = { skip: '', useQueued: true, bonusMin: 6, far: 10, max: null, by: 'far' };   // by: 'far' = według odległości, 'max' = według liczby Pałaców
 
 	// ---------- Narzędzia ----------
 	const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -40,16 +40,10 @@
 	// Kupiec: 6 minut na pole podzielone przez prędkość świata; null = prędkość nieznana, wtedy pokazujemy same pola
 	let minPerField = null;
 	const short = n => String(n).replace('.', tx(',', '.'));
-	const up1 = n => Math.ceil(n * 10 - 1e-6) / 10;
 	// czas jak na targu: 0:06:45
 	const time = d => {
 		const sec = Math.round(d * minPerField * 60), h = Math.floor(sec / 3600), two = n => String(n).padStart(2, '0');
 		return `${h}:${two(Math.floor(sec / 60) % 60)}:${two(sec % 60)}`;
-	};
-	// „6:45”, „1:05:17” albo same minuty („48”, „7,5”) → minuty
-	const minutes = text => {
-		const parts = String(text).trim().replace(',', '.').split(':').map(x => Number(x) || 0);
-		return parts.length === 1 ? parts[0] : parts.length === 2 ? parts[0] + parts[1] / 60 : parts[0] * 60 + parts[1] + parts[2] / 60;
 	};
 	const withFields = d => `${f1(d)} ${tx('pola', 'fields')}${minPerField ? ` (${time(d)})` : ''}`;
 	const withTime = d => f1(d) + (minPerField ? ` (${time(d)})` : '');
@@ -66,6 +60,7 @@
 		s.bonusMin = Math.max(1, parseInt(s.bonusMin, 10) || DEFAULTS.bonusMin);
 		s.far = Math.max(1, Number(String(s.far).replace(',', '.')) || DEFAULTS.far);
 		s.max = parseInt(s.max, 10) > 0 ? parseInt(s.max, 10) : null;
+		s.by = s.max && (s.by === 'max' || !(storageGet('ustawienia') || {}).by) ? 'max' : 'far';   // dawniej wpisany limit Pałaców zawsze wygrywał
 		return s;
 	}
 
@@ -243,29 +238,28 @@
 		if (!allPalaces.length) {   // bez Pałacu nie ma planu, ale jest rada, gdzie zbudować pierwszy
 			return { none: true, palaces: [], ranking: [], candidates: newPalacePlaces(villages.filter(v => !skip(v)), [], [], s.far) };
 		}
+		const byCount = !!s.max;   // podana liczba Pałaców: odległość nie ogranicza, wszystkie wioski biorą udział
 		// wioski dalej niż s.far pól od każdego Pałacu nie biorą udziału (np. osobna wyspa)
-		let tooFar = villages.filter(v => !skip(v) && !isPalace(v) && Math.min(...allPalaces.map(p => dist(v, p))) > s.far);
-		let active = villages.filter(v => !skip(v) && !tooFar.includes(v));
+		const tooFar = byCount ? [] : villages.filter(v => !skip(v) && !isPalace(v) && Math.min(...allPalaces.map(p => dist(v, p))) > s.far);
+		const active = villages.filter(v => !skip(v) && !tooFar.includes(v));
 		const old = previous.map(id => allPalaces.find(p => p.id === id)).filter(Boolean);
-		// jak najmniej Pałaców przy trasach do „Kupcy najdalej”, a przy tej samej liczbie jak najkrótsze trasy razem
-		let palaces = shortenRoutes(active, allPalaces, choosePalaces(active, allPalaces, s.far), s.far);
-		const limited = !!s.max && palaces.length > s.max;
-		if (limited) {
-			// limit Pałaców jest ważniejszy niż zasięg: wszystkie wioski biorą udział, trasy razem jak najkrótsze
-			tooFar = [];
-			active = villages.filter(v => !skip(v));
+		let palaces;
+		if (byCount) {
+			// tyle Pałaców, ile podano, i wszystkie trasy razem jak najkrótsze
 			const starts = [[]];
-			for (let i = 1; i <= Math.min(12, Math.floor(3000 / active.length)); i++) { starts.push([allPalaces[Math.floor(pseudo(i) * allPalaces.length)]]); }
+			for (let i = 1; i <= Math.min(12, Math.floor(60000 / active.length / Math.max(20, s.max))); i++) { starts.push([allPalaces[Math.floor(pseudo(i) * allPalaces.length)]]); }
 			palaces = starts.map((first, i) => {
 				const start = i % 2 ? shuffled(allPalaces, i).slice(0, s.max) : addPalaces(active, allPalaces, first, s.max, Infinity);
 				const list = shortenRoutes(active, allPalaces, start, Infinity);
 				return { list, sum: totalRoute(active, list, Infinity) };
 			}).reduce((a, b) => (b.sum < a.sum - 1e-6 ? b : a)).list;
 			if (old.length === palaces.length && totalRoute(active, old, Infinity) <= 1.05 * totalRoute(active, palaces, Infinity)) { palaces = old; }
-		} else if (old.length) {
-			const same = [old, addPalaces(active, allPalaces, old, old.length + 1, s.far)]
+		} else {
+			// jak najmniej Pałaców przy zadanej odległości, a przy tej samej liczbie jak najkrótsze trasy razem
+			palaces = shortenRoutes(active, allPalaces, choosePalaces(active, allPalaces, s.far), s.far);
+			const same = !old.length ? null : [old, addPalaces(active, allPalaces, old, old.length + 1, s.far)]
 				.find(list => list.length <= palaces.length + 1 && totalRoute(active, list, s.far) <= 1.05 * totalRoute(active, palaces, s.far));
-			if (same && (!s.max || same.length <= s.max)) { palaces = same; }
+			if (same) { palaces = same; }
 		}
 		const resting = allPalaces.filter(p => !palaces.includes(p));
 		const now = assign(active, palaces);
@@ -274,7 +268,7 @@
 		// gdzie nowy Pałac: gdy są wolne Pałace i nic nie jest za daleko, tylko miejsca o ponad 5% lepsze niż każdy wolny Pałac
 		const bestResting = resting.length && !tooFar.length ? Math.min(...resting.map(p => assign(active, palaces.concat(p)).avg)) : Infinity;
 		const candidates = newPalacePlaces(tooFar, active, palaces, s.far).filter(x => x.after.avg < bestResting * 0.95);
-		return { active, skipped: villages.filter(skip).length, tooFar, limited, palaces, resting, now, ranking, candidates };
+		return { active, skipped: villages.filter(skip).length, tooFar, palaces, resting, now, ranking, candidates };
 	}
 
 	// ---------- Panel ----------
@@ -289,48 +283,78 @@
 				<h3 style="margin:0 0 6px 0">${NAME} <small>${VERSION}</small></h3>
 				<table class="vis" style="width:100%">
 					<tr><th colspan="2">${tx(`Ustawienia`, `Settings`)}</th></tr>
-					<tr><td style="width:150px">${tx('Kupcy najdalej', 'Longest merchant route')}</td><td><input type="text" id="${NS}_far" value="${String(s.far).replace('.', tx(',', '.'))}" style="width:35px"> <span id="${NS}_farUnit"></span>${minPerField
-						? ` = <input type="text" id="${NS}_min" value="${time(s.far)}" style="width:55px">` : ''}</td></tr>
-					<tr><td>${tx('Najwięcej Pałaców', 'Maximum Academies')}</td><td><input type="text" id="${NS}_max" value="${s.max || ''}" style="width:70px" placeholder="${tx('bez limitu', 'no limit')}"></td></tr>
+					<tr><td style="width:150px;vertical-align:top;padding-top:6px">${tx('Podziel wioski według', 'Split villages by')}</td><td>
+						<div data-by="far"><label><input type="radio" name="${NS}_by" value="far" ${s.by === 'far' ? 'checked' : ''}> ${tx('odległości od Pałacu: najdalej', 'distance to the Academy: up to')}</label>
+							<input type="text" id="${NS}_far" inputmode="decimal" style="width:35px"> <span id="${NS}_farUnit"></span>${minPerField
+						? ` = <input type="text" id="${NS}_h" inputmode="numeric" style="width:25px"> h <input type="text" id="${NS}_min" inputmode="numeric" style="width:25px"> min <span id="${NS}_sec"></span>` : ''}</div>
+						<div data-by="max"><label><input type="radio" name="${NS}_by" value="max" ${s.by === 'max' ? 'checked' : ''}> ${tx('liczby Pałaców:', 'number of Academies:')}</label>
+							<input type="text" id="${NS}_max" value="${s.max || ''}" inputmode="numeric" style="width:35px"></div></td></tr>
 					<tr><td>${tx('Bonus flagi', 'Flag Booster')}</td><td>${tx('od', 'from')} <input type="text" id="${NS}_bonus" value="${s.bonusMin}" style="width:35px"> ${tx('wiosek w grupie', 'villages in a group')}</td></tr>
 					<tr><td>${tx('Pomiń wioski', 'Skip villages')}</td><td><input type="text" id="${NS}_skip" value="${esc(s.skip)}" style="width:220px" placeholder="${tx('współrzędne, np. 500|500 501|502', 'coordinates, e.g. 500|500 501|502')}"></td></tr>
 					<tr><td>${tx('Pałac w budowie', 'Academy in construction')}</td><td><label><input type="checkbox" id="${NS}_queued" ${s.useQueued ? 'checked' : ''}> ${tx('licz jak gotowy', 'count as finished')}</label></td></tr>
 				</table>
 				<div id="${NS}_out"></div>
 			</div>`);
+		let far = s.far; // dokładny limit w polach; okienka pokazują go z jednym miejscem po przecinku
 		let plan = null;
+		const byMax = () => $(`input[name=${NS}_by]:checked`).val() === 'max';
+		let max = s.max; // ostatnio podana liczba Pałaców; puste okienko jej nie kasuje
 		const redraw = () => {
 			const cur = {
 				skip: String($(`#${NS}_skip`).val()),
-				far: Math.max(1, Number(String($(`#${NS}_far`).val()).replace(',', '.')) || DEFAULTS.far),
-				max: parseInt($(`#${NS}_max`).val(), 10) > 0 ? parseInt($(`#${NS}_max`).val(), 10) : null,
+				far,
+				max, by: byMax() ? 'max' : 'far',
 				useQueued: $(`#${NS}_queued`).is(':checked'), bonusMin: Math.max(1, parseInt($(`#${NS}_bonus`).val(), 10) || DEFAULTS.bonusMin)
 			};
 			storageSet('ustawienia', cur);
 			try { 
-				plan = analyse(villages, cur, [].concat(storageGet('plan') || []));
+				plan = analyse(villages, Object.assign({}, cur, { max: byMax() ? max : null }), [].concat(storageGet('plan') || []));
 				if (!plan.none) { storageSet('plan', plan.palaces.map(p => p.id)); }
 				$(`#${NS}_out`).html(results(plan, cur));
 			}
 			catch (ex) { $(`#${NS}_out`).html(`<p style="color:#b00"><b>${esc(typeof ex === 'string' ? ex : tx('Błąd obliczeń.', 'Calculation error.'))}</b></p>`); if (typeof ex !== 'string') { console.error(NAME, ex); } }
 		};
-		// pola i minuty to jedno ustawienie: zmiana jednego przelicza drugie
+		// pola oraz godziny i minuty to jedno ustawienie: zmiana jednego przelicza drugie
 		const number = id => Number(String($(`#${NS}_${id}`).val()).replace(',', '.')) || 0;
-		const units = () => {
-			const far = number('far');
-			$(`#${NS}_farUnit`).text(tx(Number.isInteger(far) ? plural(far, 'pole', 'pola', 'pól') : 'pola', far === 1 ? 'field' : 'fields'));
+		const one = n => short(Math.round(n * 10) / 10);
+		const showFar = () => $(`#${NS}_far`).val(one(far));
+		const showSec = sec => $(`#${NS}_sec`).text(sec ? `${sec} s` : ''); // sekund się nie wpisuje, wynikają z pól
+		const showTime = () => {
+			const sec = Math.round(far * minPerField * 60);
+			$(`#${NS}_h`).val(Math.floor(sec / 3600));
+			$(`#${NS}_min`).val(Math.floor(sec / 60) % 60);
+			showSec(sec % 60);
 		};
-		units();
+		const units = () => {
+			const n = Math.round(far * 10) / 10;
+			$(`#${NS}_farUnit`).text(tx(Number.isInteger(n) ? plural(n, 'pole', 'pola', 'pól') : 'pola', n === 1 ? 'field' : 'fields'));
+		};
+		showFar(); showTime(); units();
+		// nieużywana część jest przygaszona; pisanie w niej od razu ją wybiera
+		const showBy = () => $(`#${NS} [data-by]`).each(function () { $(this).css('opacity', $(this).data('by') === (byMax() ? 'max' : 'far') ? 1 : 0.45); });
+		const choose = by => {
+			$(`input[name=${NS}_by][value=${by}]`).prop('checked', true);
+			if (by === 'max' && !max) { max = Math.max(1, plan ? plan.palaces.length : 1); $(`#${NS}_max`).val(max); }   // na start tyle Pałaców, ile wyszło z odległości
+			showBy();
+		};
+		showBy();
 		let timer = null;
 		$('#' + NS).on('input', 'input:not([readonly])', function () {
-			if (this.id === NS + '_far' && minPerField) { $(`#${NS}_min`).val(number('far') ? time(number('far')) : ''); }
-			if (this.id === NS + '_min') { $(`#${NS}_far`).val(short(up1(minutes($(this).val()) / minPerField))); }
-			units();
+			const timeBox = this.id === NS + '_h' || this.id === NS + '_min';
+			if (timeBox || this.id === NS + '_far') {
+				far = Math.max(1, (timeBox ? (number('h') * 60 + number('min')) / minPerField : number('far')) || DEFAULTS.far);
+				if (timeBox) { showFar(); showSec(0); } else { showTime(); }
+				units();
+				choose('far');
+			}
+			if (this.id === NS + '_max') { max = parseInt($(this).val(), 10) > 0 ? parseInt($(this).val(), 10) : max || 1; choose('max'); }
+			if (this.type === 'radio') { choose(this.value); }
 			clearTimeout(timer);
 			timer = setTimeout(redraw, 400); // licz dopiero, gdy gracz skończy pisać
 		});
-		// po wpisaniu samych minut pokaż je w tym samym zapisie co w grze: 48 → 0:48:00
-		$(`#${NS}_min`).on('change', function () { const m = minutes($(this).val()); $(this).val(m ? time(m / minPerField) : ''); });
+		$(`#${NS}_max`).on('change', function () { $(this).val(max || ''); });
+		// po wyjściu z okienka pokaż to, dla czego naprawdę liczony jest plan (puste pole, 90 min → 1 h 30 min)
+		$(`#${NS}_far, #${NS}_h, #${NS}_min`).on('change', () => { showFar(); showTime(); });
 		// współrzędne albo cały plan BB: pokaż do skopiowania i spróbuj wstawić do schowka
 		const copy = text => {
 			$(`#${NS}_copybox`).show().find('textarea').val(text).trigger('focus').trigger('select');
@@ -381,8 +405,7 @@
 		return `
 			<p style="margin:8px 0 4px 0">${tx('Bij monety w', 'Mint coins in')} <b>${a.palaces.length}</b> ${tx(a.palaces.length === 1 ? 'Pałacu' : 'Pałacach', palacesWord(a.palaces.length))}${a.resting.length ? `, ${tx('pozostałe Pałace tylko wysyłają surowce', 'the other Academies only send resources')}` : ''}.
 				${L ? `${tx('Trasa', 'Route')}: ${tx('średnio', 'average')} <b>${withFields(a.now.avg)}</b>, ${tx('najdłużej', 'longest')} <b>${withFields(L.d)}</b> <small>(${esc(L.v.name)} → ${esc(L.p.name)})</small>.` : ''}
-				${a.tooFar.length ? `<br>${tx('Za daleko, pomijam', 'Too far, left out')}: <small>${a.tooFar.map(v => esc(v.name)).join(', ')}</small>` : ''}
-				${a.limited && L && L.d > s.far ? `<br><small>${tx(`Przy tym limicie Pałaców część tras jest dłuższa niż ${f1(s.far)} pola.`, `With this maximum some routes are longer than ${f1(s.far)} fields.`)}</small>` : ''}</p>
+				${a.tooFar.length ? `<br>${tx('Za daleko, pomijam', 'Too far, left out')}: <small>${a.tooFar.map(v => esc(v.name)).join(', ')}</small>` : ''}</p>
 			<p style="margin:0 0 4px 0"><a href="#" id="${NS}_bb"><b>[${tx('skopiuj cały plan w BB', 'copy the whole plan as BB code')}]</b></a> ${copyLink(a.ranking.map(g => g.palace), tx('współrzędne Pałaców', 'Academy coordinates'))}</p>
 			<div id="${NS}_copybox" style="display:none;margin:2px 0 4px 0"><textarea rows="4" readonly style="width:98%"></textarea><br><small>${tx('Skopiowane do schowka (jeśli przeglądarka pozwoliła).', 'Copied to the clipboard (if the browser allowed it).')}</small></div>
 			<div style="overflow-x:auto"><table class="vis" style="width:100%">
