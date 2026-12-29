@@ -1,5 +1,5 @@
 /*
- * Planer Monet v1.9.3
+ * Planer Monet v1.9.4
  * Autor: Mavionis
  *
  * Przegląd > Budynki: uruchom skrypt. (Na innym ekranie przenosi do Przeglądu > Budynki ze wszystkimi wioskami.)
@@ -20,7 +20,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer Monet', 'Coin Planner (Planer Monet)');
-	const VERSION = 'v1.9.3';
+	const VERSION = 'v1.9.4';
 	const NS = 'PlanerMonet';
 	const PALACE_REQ = { main: 20, smith: 20, market: 10 };
 	const REQ_NAMES = tx({ main: 'Ratusz', smith: 'Kuźnia', market: 'Rynek' }, { main: 'Headquarters', smith: 'Smithy', market: 'Market' });
@@ -293,7 +293,7 @@
 						<div data-by="max"><label><input type="radio" name="${NS}_by" value="max" ${s.by === 'max' ? 'checked' : ''}> ${tx('liczby Pałaców:', 'number of Academies:')}</label>
 							<input type="text" id="${NS}_max" value="${s.max || ''}" inputmode="numeric" style="width:35px"></div></td></tr>
 					<tr><td>${tx('Bonus flagi', 'Flag Booster')}</td><td>${tx('od', 'from')} <input type="text" id="${NS}_bonus" value="${s.bonusMin}" style="width:35px"> ${tx('wiosek w grupie', 'villages in a group')}</td></tr>
-					<tr><td>${tx('Pomiń wioski', 'Skip villages')}</td><td><input type="text" id="${NS}_skip" value="${esc(s.skip)}" style="width:220px" placeholder="${tx('współrzędne, np. 500|500 501|502', 'coordinates, e.g. 500|500 501|502')}"></td></tr>
+					<tr><td>${tx('Pomiń wioski', 'Skip villages')}</td><td><input type="text" id="${NS}_skip" value="${esc(s.skip)}" style="width:220px" placeholder="${tx('współrzędne, np. 500|500 501|502', 'coordinates, e.g. 500|500 501|502')}"> <small>${tx('np. te z małym spichlerzem', 'e.g. those with a small Warehouse')}</small></td></tr>
 					<tr><td>${tx('Pałac w budowie', 'Academy under construction')}</td><td><label><input type="checkbox" id="${NS}_queued" ${s.useQueued ? 'checked' : ''}> ${tx('licz jak gotowy', 'count as finished')}</label></td></tr>
 				</table>
 				<div id="${NS}_out"></div>
@@ -373,6 +373,7 @@
 		redraw();
 	}
 
+	const PLACES_TITLE = tx('Gdzie zbudować nowy Pałac', 'Where to build a new Academy');
 	const FLAG_NOTE = tx('Najlepszą flagę „Obniżenie kosztu monet” daj wiosce nr 1, następną nr 2 itd.', 'Put your best “Lower coin costs” flag in village no. 1, the next best in no. 2 and so on.');
 	// Cały plan do notatnika albo na forum: Pałac, a pod nim spoiler z samymi współrzędnymi (do wklejenia w grupy)
 	function bbPlan(a) {
@@ -384,6 +385,10 @@
 			return n ? `${head}${n} ${villagesWord(n)}, ${tx('najdalej', 'farthest')} ${withFields(g.far)}\n${spoiler(byDistance(g).map(x => x.v))}` : `${head}${tx('bije sama, tylko ze swoich surowców', 'mints alone, only from its own resources')}`;
 		});
 		if (a.tooFar.length) { groups.push(`${tx('Za daleko, pominięte', 'Too far, left out')}: ${a.tooFar.length}\n${spoiler(a.tooFar)}`); }
+		if (a.candidates.length) {
+			const places = a.candidates.map(x => `[coord]${x.c.x}|${x.c.y}[/coord] – ${tx('wyśle tu', 'sending here')}: ${x.takes}${x.missing.length ? `, ${tx('brakuje', 'missing')}: ${x.missing.join(', ')}` : ''}`);
+			groups.push(`[b]${PLACES_TITLE}[/b] (${tx('do wyboru', 'pick one')})\n${places.join('\n')}`);
+		}
 		return `[b]${tx('Gdzie bić monety', 'Where to mint coins')}[/b]\n${FLAG_NOTE}\n\n${groups.join('\n\n')}`;
 	}
 	const byDistance = g => g.senders.slice().sort((p, q) => p.d - q.d);
@@ -405,9 +410,8 @@
 			<tr><th>${tx('Wioska', 'Village')}</th><th>${tx('Wyśle tu wiosek', 'Villages sending here')}</th><th>${tx('Średnia trasa', 'Average route')}</th><th>${tx('Wymagania', 'Requirements')}</th></tr>
 			${a.candidates.map(x => `<tr><td><b>${esc(x.c.name)}</b> <small>${x.c.x}|${x.c.y}</small></td><td class="num">${x.takes}</td><td class="num">${withTime(x.after.avg)}</td>
 				<td>${x.missing.length ? `<span style="color:#b00">${x.missing.join(', ')}</span>` : `<span style="color:#060">${tx('spełnia', 'met')}</span>`}</td></tr>`).join('')}</table>`;
-		const placesTitle = tx('Gdzie zbudować nowy Pałac', 'Where to build a new Academy');
 		if (a.none) {
-			return `<p style="margin:8px 0 4px 0">${tx('Nie masz jeszcze Pałacu.', 'You have no Academy yet.')}</p>${a.candidates.length ? `<b>${placesTitle}</b>${places}` : ''}`;
+			return `<p style="margin:8px 0 4px 0">${tx('Nie masz jeszcze Pałacu.', 'You have no Academy yet.')}</p>${a.candidates.length ? `<b>${PLACES_TITLE}</b>${places}` : ''}`;
 		}
 		const L = a.now.longest;
 		return `
@@ -421,7 +425,7 @@
 				${rank}
 			</table></div>
 			<p style="margin:4px 0 8px 0"><small>${FLAG_NOTE}</small></p>
-			${a.candidates.length ? `<details><summary style="cursor:pointer"><b>${placesTitle}</b></summary>${places}</details>` : ''}`;
+			${a.candidates.length ? `<details><summary style="cursor:pointer"><b>${PLACES_TITLE}</b></summary>${places}</details>` : ''}`;
 	}
 
 	// ---------- Start ----------
