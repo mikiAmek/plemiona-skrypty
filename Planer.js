@@ -1,5 +1,5 @@
 /*
- * Planer v2.4.0
+ * Planer v2.4.1
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -32,13 +32,16 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer', 'Attack Planner (Planer)');
-	const VERSION = 'v2.4.0';
+	const VERSION = 'v2.4.1';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 	const POP = { spear: 1, sword: 1, axe: 1, archer: 1, spy: 2, light: 4, marcher: 5, heavy: 6, ram: 5, catapult: 8, knight: 10, snob: 100 };
 	const LABEL = tx(
 		{ spear: 'Pik', sword: 'Miecz', axe: 'Top', archer: 'Łuk', spy: 'Zw', light: 'LK', marcher: 'ŁnK', heavy: 'CK', ram: 'Tar', catapult: 'Kat', knight: 'Ryc', snob: 'Szl' },
 		{ spear: 'Spear', sword: 'Sword', axe: 'Axe', archer: 'Archer', spy: 'Scout', light: 'LC', marcher: 'MA', heavy: 'HC', ram: 'Ram', catapult: 'Cat', knight: 'Paladin', snob: 'Noble' });
+	const UNIT_NAME = tx(
+		{ spear: 'Pikinier', sword: 'Miecznik', axe: 'Topornik', archer: 'Łucznik', spy: 'Zwiadowca', light: 'Lekki kawalerzysta', marcher: 'Łucznik na koniu', heavy: 'Ciężki kawalerzysta', ram: 'Taran', catapult: 'Katapulta', knight: 'Rycerz', snob: 'Szlachcic' },
+		{ spear: 'Spear fighter', sword: 'Swordsman', axe: 'Axeman', archer: 'Archer', spy: 'Scout', light: 'Light cavalry', marcher: 'Mounted archer', heavy: 'Heavy cavalry', ram: 'Ram', catapult: 'Catapult', knight: 'Paladin', snob: 'Nobleman' });
 	const DEFAULTS = {
 		mode: 'atak', landing: '', nobles: 4, reserve: 0, escort: { axe: 20, light: 20 }, minPop: 0, group: '0', preset: 'off',
 		offUnits: ['axe', 'light', 'marcher', 'heavy', 'ram', 'catapult']
@@ -333,7 +336,7 @@
 		if (!$('#' + NS + '_css').length) {
 			$('head').append(`<style id="${NS}_css">#${NS} label{display:inline;margin:0 6px 0 0;white-space:nowrap}#${NS} input{vertical-align:middle}
 				#${NS} small{color:#5a4a2a}#${NS} td.num{text-align:right}#${NS} .pk-late{color:#999;text-decoration:line-through}
-				#${NS} .pk-soon{color:#b00;font-weight:bold}#${NS} .pk-zero{color:#ccc}#${NS} .pk-rest{color:#999}#${NS} .pk-off{font-weight:bold}#${NS} .pk-tick{display:none;color:#060}#${NS} .pk-done .pk-tick{display:inline}#${NS} tr.pk-donerow td{opacity:.5}#${NS} .pk-list{overflow:auto;max-height:420px}#${NS} .pk-list th{position:sticky;top:0;z-index:1}#${NS} .pk-list td{white-space:nowrap;padding:1px 4px}#${NS} .pk-list tr:nth-child(odd) td{background:#fff5da}#${NS} .pk-list tr td.pk-off{background:#c4f0a8}#${NS} .pk-list tr:hover td{background:#f4d58a}
+				#${NS} .pk-soon{color:#b00;font-weight:bold}#${NS} .pk-zero{color:#ccc}#${NS} .pk-rest{color:#999}#${NS} .pk-off{font-weight:bold}#${NS} .pk-units{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 4px 0}#${NS} .pk-unit{margin:0;padding:4px 7px;border:1px solid #c1a264;border-radius:3px;background:#fff5da;cursor:pointer;line-height:0}#${NS} .pk-unit img{opacity:.35}#${NS} .pk-unit input,#${NS} .pk-preset input{position:absolute;opacity:0;width:0;height:0;margin:0}#${NS} .pk-unit:has(:checked){background:#c4f0a8;border-color:#4a8a1e}#${NS} .pk-unit:has(:checked) img{opacity:1}#${NS} .pk-preset{margin:0 0 0 6px}#${NS} .pk-preset span{cursor:pointer;color:#603000;font-weight:bold;padding:1px 6px;border:1px solid #c1a264;border-radius:3px;background:#fff5da}#${NS} .pk-preset :checked+span{background:#c4f0a8;border-color:#4a8a1e}#${NS} .pk-tick{display:none;color:#060}#${NS} .pk-done .pk-tick{display:inline}#${NS} tr.pk-donerow td{opacity:.5}#${NS} .pk-list{overflow:auto;max-height:420px}#${NS} .pk-list th{position:sticky;top:0;z-index:1}#${NS} .pk-list td{white-space:nowrap;padding:1px 4px}#${NS} .pk-list tr:nth-child(odd) td{background:#fff5da}#${NS} .pk-list tr td.pk-off{background:#c4f0a8}#${NS} .pk-list tr:hover td{background:#f4d58a}
 				@media (max-width: 700px) {
 					#${NS}{padding:4px !important;font-size:13px}
 					#${NS} h3 span{float:none !important;display:block}
@@ -348,7 +351,10 @@
 				}</style>`);
 		}
 		const unitBoxes = UNITS.filter(n => n !== 'snob' && n !== 'knight' && game_data.units.includes(n)).map(n =>
-			`<label><input type="checkbox" class="${NS}_unit" value="${n}" ${s.offUnits.includes(n) ? 'checked' : ''}> ${LABEL[n]}</label>`).join('');
+			`<label class="pk-unit" title="${UNIT_NAME[n]}"><input type="checkbox" class="${NS}_unit" value="${n}" ${offUnitsOf(s).includes(n) ? 'checked' : ''}><img src="${image_base}unit/unit_${n}.webp" alt="${LABEL[n]}"></label>`).join('');
+		// gotowe zestawy; kliknięcie ikony zmienia zestaw na własny
+		const presets = [['off', tx('ofensywne', 'offensive')], ['deff', tx('defensywne', 'defensive')], ['all', tx('wszystkie', 'all')]].map(([v, name]) =>
+			`<label class="pk-preset"><input type="radio" name="${NS}_preset" value="${v}" ${s.preset === v ? 'checked' : ''}><span>${name}</span></label>`).join('');
 		const groupOpts = (groups.length ? groups : [{ id: '0', name: tx('wszystkie', 'all') }]).map(g =>
 			`<option value="${esc(g.id)}" ${String(g.id) === String(s.group) ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
 		$($('#content_value').length ? '#content_value' : '#mobileContent').first().prepend(`
@@ -377,12 +383,10 @@
 						<br>${tx('eskorta każdego następnego szlachcica', 'escort of each further noble')}:
 						${escortInputs(s)}</td></tr>
 					<tr><td style="vertical-align:top">${s.mode === 'klin' ? tx('Wojska w klinie', 'Troops in the snipe') : tx('Wojska w offie', 'Troops in the attack')}</td><td>
-						<label><input type="radio" name="${NS}_preset" value="off" ${s.preset === 'off' ? 'checked' : ''}> ${tx('ofensywne', 'offensive')}</label> <small class="pk-hint">${tx(`(Top, LK, ŁnK, CK, tarany, katapulty)`, `(Axe, LC, MA, HC, rams, catapults)`)}</small>
-						<label><input type="radio" name="${NS}_preset" value="deff" ${s.preset === 'deff' ? 'checked' : ''}> ${tx('defensywne', 'defensive')}</label> <small class="pk-hint">${tx(`(Pik, Miecz, Łuk, CK)`, `(Spear, Sword, Archer, HC)`)}</small>
-						<label><input type="radio" name="${NS}_preset" value="all" ${s.preset === 'all' ? 'checked' : ''}> ${tx('wszystkie', 'all')}</label>
-						<label><input type="radio" name="${NS}_preset" value="custom" ${s.preset === 'custom' ? 'checked' : ''}> ${tx('własne', 'custom')}:</label>
-						<span id="${NS}_custom" style="${s.preset === 'custom' ? '' : 'display:none'}">${unitBoxes}</span>
-						<br><small class="pk-atakonly pk-hint">${tx(`Przy karecie 1. szlachcic idzie w offie, a od offa odejmowana jest eskorta pozostałych szlachciców.`, `In a noble train the 1st noble goes with the nuke, and the escort of the other nobles is taken from the nuke.`)}</small></td></tr>
+						<div class="pk-units">${unitBoxes}</div>
+						<small>${tx('kliknij wojska, które mają iść, albo wybierz', 'click the troops to send, or choose')}:</small> ${presets}
+						<input type="radio" name="${NS}_preset" value="custom" ${s.preset === 'custom' ? 'checked' : ''} style="display:none">
+						<span id="${NS}_trainhint" style="${s.nobles > 0 ? '' : 'display:none'}"><br><small class="pk-atakonly pk-hint">${tx(`Przy karecie 1. szlachcic idzie w offie, a od offa odejmowana jest eskorta pozostałych szlachciców.`, `In a noble train the 1st noble goes with the nuke, and the escort of the other nobles is taken from the nuke.`)}</small></span></td></tr>
 					<tr><td>${tx('Wioski', 'Villages')}</td><td>${tx('grupa', 'group')} <select id="${NS}_group">${groupOpts}</select>
 						&nbsp; ${tx('off co najmniej', 'at least')} <input type="text" id="${NS}_minpop" value="${s.minPop}" style="width:50px"> ${tx('populacji', 'population')}</td></tr>
 				</table>
@@ -415,11 +419,12 @@
 		// zmiana ustawień: przelicz
 		$('#' + NS).on('input change', 'table:first input', function () {
 			const modeChanged = this.name === `${NS}_mode` || this.name === `${NS}_preset`;
-			if (this.name === `${NS}_preset`) { $(`#${NS}_custom`).toggle(this.value === 'custom'); }
+			if ($(this).hasClass(`${NS}_unit`)) { $(`input[name=${NS}_preset][value=custom]`).prop('checked', true); }
 			const next = read();
 			if (!modeChanged && JSON.stringify(next) === JSON.stringify(state.s)) { return; }   // samo wyjście z pola: nie odświeżaj, bo przepadłoby kliknięcie w atak
 			state.s = next; storageSet('ustawienia', state.s);
 			$(`#${NS}_reservebox`).toggle(state.s.nobles === 0);
+			$(`#${NS}_trainhint`).toggle(state.s.nobles > 0);
 			if (modeChanged) { render(state); return; }
 			draw(state);
 		});
@@ -525,7 +530,7 @@
 		if (!s.landing) { out.html(`<p>${s.mode === 'klin' ? tx('Wpisz godzinę ataku przychodzącego.', 'Enter the time of the incoming attack.') : tx('Wpisz godzinę wejścia offa.', 'Enter the arrival time.')}</p>`); return; }
 		if (landing === null) { out.html(`<p style="color:#b00"><b>${tx('Godzina wejścia: wpisz np. 27.11.2026 20:15:30:000', 'Arrival: enter e.g. 27.11.2026 20:15:30:000')}</b></p>`); return; }
 		const cmdHeads = `<th>${tx('Czas wyjścia', 'Send at')}</th><th>${tx('Za', 'In')}</th><th>${tx('Rozkaz', 'Command')}</th>`;
-		const heads = unitHeads().map(n => `<th><img src="${image_base}unit/unit_${n}.webp" title="${n}" alt="${LABEL[n]}"></th>`).join('');
+		const heads = unitHeads().map(n => `<th><img src="${image_base}unit/unit_${n}.webp" title="${UNIT_NAME[n]}" alt="${LABEL[n]}"></th>`).join('');
 		const bbLink = `<a href="#" id="${NS}_bb">[${tx('rozpiska BB', 'BB code list')}]</a>
 			<div id="${NS}_bbbox" style="display:none;margin:4px 0"><textarea rows="5" style="width:98%" readonly></textarea><br>
 				<small>${tx(`Skopiowane do schowka (jeśli przeglądarka pozwoliła).`, `Copied to the clipboard (if the browser allowed it).`)}</small></div>`;
