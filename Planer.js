@@ -1,5 +1,5 @@
 /*
- * Planer v2.3.3
+ * Planer v2.4.0
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -21,17 +21,24 @@
  * W Klinie godzinę wpisujesz ręcznie albo wklejasz listę ataków – po wklejeniu sama wpisze się godzina ostatniego
  * grubego z karety (ostatni z serii ataków z jednej wioski co ≤ 1 s), a bez karety – ostatniego ataku
  * (jeden atak = jego godzina). Ataki widoczne na stronie skrypt tylko pokazuje – godzinę wybierasz kliknięciem.
+ * Lista pokazuje tylko wioski, które zdążą na podaną godzinę; gdy czas wysyłki minie, wiersz po minucie znika.
+ * Jedna linia na wioskę, najbliższa wysyłka na górze; otwarte ataki są odhaczane (skrypt nie wie, czy atak naprawdę wysłano).
+ * Teksty: po polsku na polskich światach, po angielsku na pozostałych.
  * Skrypt niczego nie wysyła ani nie klika. Zapytania: Przegląd wojsk i prędkości jednostek (interface.php) z serwera gry.
  */
 (function () {
 	'use strict';
 
-	const NAME = 'Planer';
-	const VERSION = 'v2.3.3';
+	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
+	const tx = (pl, en) => (PL ? pl : en);
+	const NAME = tx('Planer', 'Attack Planner (Planer)');
+	const VERSION = 'v2.4.0';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 	const POP = { spear: 1, sword: 1, axe: 1, archer: 1, spy: 2, light: 4, marcher: 5, heavy: 6, ram: 5, catapult: 8, knight: 10, snob: 100 };
-	const LABEL = { spear: 'Pik', sword: 'Miecz', axe: 'Top', archer: 'Łuk', spy: 'Zw', light: 'LK', marcher: 'ŁnK', heavy: 'CK', ram: 'Tar', catapult: 'Kat', knight: 'Ryc', snob: 'Szl' };
+	const LABEL = tx(
+		{ spear: 'Pik', sword: 'Miecz', axe: 'Top', archer: 'Łuk', spy: 'Zw', light: 'LK', marcher: 'ŁnK', heavy: 'CK', ram: 'Tar', catapult: 'Kat', knight: 'Ryc', snob: 'Szl' },
+		{ spear: 'Spear', sword: 'Sword', axe: 'Axe', archer: 'Archer', spy: 'Scout', light: 'LC', marcher: 'MA', heavy: 'HC', ram: 'Ram', catapult: 'Cat', knight: 'Paladin', snob: 'Noble' });
 	const DEFAULTS = {
 		mode: 'atak', landing: '', nobles: 4, reserve: 0, escort: { axe: 20, light: 20 }, minPop: 0, group: '0', preset: 'off',
 		offUnits: ['axe', 'light', 'marcher', 'heavy', 'ram', 'catapult']
@@ -47,6 +54,7 @@
 	const storageKey = key => `${NS}_${game_data.world}_${game_data.player.id}_${key}`;
 	const storageGet = key => { try { return JSON.parse(localStorage.getItem(storageKey(key))); } catch (e) { return null; } };
 	const storageSet = (key, val) => { try { localStorage.setItem(storageKey(key), JSON.stringify(val)); } catch (e) { /* brak miejsca */ } };
+	const fields = d => tx(`${d.toFixed(1).replace('.', ',')} pola`, `${d.toFixed(1)} fields`);
 	const pad = (n, l = 2) => String(n).padStart(l, '0');
 	const num = (v, d) => { const n = parseInt(v, 10); return Number.isFinite(n) && n >= 0 ? n : d; };
 
@@ -142,7 +150,7 @@
 	const lastNobleTime = pasted => lastNobleFromLines(String(pasted || '').split('\n'));
 
 	function fmtLeft(ms) {
-		if (ms < 0) { return 'minęło'; }
+		if (ms < 0) { return tx('minęło', 'too late'); }
 		const s = Math.floor(ms / 1000);
 		return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}.${Math.floor((ms % 1000) / 100)}`;
 	}
@@ -197,7 +205,7 @@
 			const v = parseFloat($(this).find('speed').first().text());
 			if (v > 0) { speeds[this.nodeName] = v; }
 		});
-		if (!speeds.snob) { throw 'nie odczytałem prędkości jednostek.'; }
+		if (!speeds.snob) { throw tx('nie odczytałem prędkości jednostek.', 'could not read the unit speeds.'); }
 		storageSet('predkosci', speeds);
 		return speeds;
 	}
@@ -208,7 +216,7 @@
 		const html = await $.get(`/game.php?village=${game_data.village.id}${t}&screen=overview_villages&mode=units&type=complete&group=${encodeURIComponent(group)}&page=-1`);
 		const doc = $('<div>').append($.parseHTML(html));
 		const table = doc.find('#units_table');
-		if (!table.length) { throw 'nie odczytałem Przeglądu wojsk (wymaga Konta Premium).'; }
+		if (!table.length) { throw tx('nie odczytałem Przeglądu wojsk (wymaga Konta Premium).', 'could not read the troops overview (Premium Account required).'); }
 		const cols = table.find('thead th img').map(function () {
 			return (String($(this).attr('src') || '').match(/unit_(\w+)\./) || [])[1] || null;
 		}).get();
@@ -278,7 +286,7 @@
 			const units = Object.assign({}, i.off, { snob: 1 });
 			const cmd = { kind: 'Kareta', units, pop: i.pop, land: landing, send: landing - travel };
 			return { v, dist: i.dist, pop: i.pop, off: i.off, cmd };
-		}).filter(r => r.pop > 0 && r.pop >= s.minPop).sort((a, b) => b.pop - a.pop);
+		}).filter(r => r.pop > 0 && r.pop >= s.minPop).sort((a, b) => a.cmd.send - b.cmd.send);
 	}
 
 	// Plac z wpisanymi wojskami (ten sam mechanizm co „Wstaw na plac” w symulatorze) – atak klika gracz
@@ -289,13 +297,13 @@
 			Object.keys(units).map(n => `&att_${n}=${units[n]}`).join('');
 	}
 
-	function bbAttacks(rows, target, landing, title = 'wejście') {
-		return `Cel: [coord]${target.x}|${target.y}[/coord] – ${title}: ${fmtTime(landing, true)}\n[table][**]Wioska[||]Wysyłka[||]Populacja[/**]\n` +
+	function bbAttacks(rows, target, landing, title = tx('wejście', 'arrival')) {
+		return `${tx('Cel', 'Target')}: [coord]${target.x}|${target.y}[/coord] – ${title}: ${fmtTime(landing, true)}\n[table][**]${tx('Wioska[||]Wysyłka[||]Populacja', 'Village[||]Send at[||]Population')}[/**]\n` +
 			rows.map(r => `[*][coord]${r.v.x}|${r.v.y}[/coord][|]${fmtTime(r.off.send, true)}[|]${r.off.pop}`).join('\n') + '\n[/table]';
 	}
 	function bbKarety(rows, target, s, landing) {
-		return `Cel: [coord]${target.x}|${target.y}[/coord] – kareta (off + ${s.nobles} szl.): wejście ${fmtTime(landing, true)}\n` +
-			'[table][**]Wioska[||]Wysyłka karety[||]Off (pop.)[||]Szlachcice[/**]\n' +
+		return `${tx('Cel', 'Target')}: [coord]${target.x}|${target.y}[/coord] – ${tx(`kareta (off + ${s.nobles} szl.): wejście`, `noble train (nuke + ${s.nobles} nobles): arrival`)} ${fmtTime(landing, true)}\n` +
+			`[table][**]${tx('Wioska[||]Wysyłka karety[||]Off (pop.)[||]Szlachcice', 'Village[||]Send train at[||]Nuke (pop.)[||]Nobles')}[/**]\n` +
 			rows.map(r => `[*][coord]${r.v.x}|${r.v.y}[/coord][|]${fmtTime(r.cmd.send, true)}[|]${r.pop}[|]${s.nobles}`).join('\n') + '\n[/table]';
 	}
 	// ---------- Panel ----------
@@ -306,26 +314,26 @@
 		const others = ESCORT_UNITS.filter(n => n !== 'axe' && n !== 'light' && game_data.units.includes(n));
 		const open = others.some(n => s.escort[n]);
 		return `${box('axe')} ${box('light')}
-			<a href="#" id="${NS}_escmore">[własne${open ? ' ▲' : ' ▼'}]</a>
+			<a href="#" id="${NS}_escmore">[${tx('własne', 'custom')}${open ? ' ▲' : ' ▼'}]</a>
 			<span id="${NS}_escother" style="${open ? '' : 'display:none'}"><br>${others.map(box).join(' ')}</span>`;
 	}
 	function pageIncomingsHtml() {
 		const groups = readPageIncomings();
-		if (!groups.length) { return '<small>na tej stronie nie widać ataków – wklej je niżej albo wpisz godzinę</small>'; }
+		if (!groups.length) { return tx('<small>na tej stronie nie widać ataków – wklej je niżej albo wpisz godzinę</small>', '<small>no attacks visible on this page – paste them below or enter the time</small>'); }
 		return groups.map(g => {
 			const last = g[g.length - 1];
-			const from = last.key ? ` z ${last.key}` : '';
-			const label = g.length > 1 ? `Kareta (${g.length})${from} – ostatni gruby ${last.text.slice(11)}` : `${esc(last.name || 'Atak')} – ${last.text.slice(11)}`;
+			const from = last.key ? ` ${tx('z', 'from')} ${last.key}` : '';
+			const label = g.length > 1 ? `${tx('Kareta', 'Noble train')} (${g.length})${from} – ${tx('ostatni gruby', 'last noble')} ${last.text.slice(11)}` : `${esc(last.name || tx('Atak', 'Attack'))} – ${last.text.slice(11)}`;
 			return `<a href="#" class="${NS}_ownpick" data-time="${esc(last.text)}">${label}</a> <small>${last.text.slice(0, 10)}</small>`;
-		}).join('<br>') + '<br><small>Kliknij, żeby wpisać godzinę.</small>';
+		}).join('<br>') + `<br><small>${tx('Kliknij, żeby wpisać godzinę.', 'Click to fill in the time.')}</small>`;
 	}
 	function render(state) {
 		const { s, target, groups } = state;
 		$('#' + NS).remove();
 		if (!$('#' + NS + '_css').length) {
 			$('head').append(`<style id="${NS}_css">#${NS} label{display:inline;margin:0 6px 0 0;white-space:nowrap}#${NS} input{vertical-align:middle}
-				#${NS} small{color:#5a4a2a}#${NS} td.num{text-align:right}#${NS} .pk-ok{background:#c8e6b0}#${NS} .pk-late{color:#999;text-decoration:line-through}
-				#${NS} .pk-soon{color:#b00;font-weight:bold}#${NS} .pk-zero{color:#bbb}#${NS} .pk-off{font-weight:bold}#${NS} tr.pk-sel td{background:#f4e0a8}
+				#${NS} small{color:#5a4a2a}#${NS} td.num{text-align:right}#${NS} .pk-late{color:#999;text-decoration:line-through}
+				#${NS} .pk-soon{color:#b00;font-weight:bold}#${NS} .pk-zero{color:#ccc}#${NS} .pk-rest{color:#999}#${NS} .pk-off{font-weight:bold}#${NS} .pk-tick{display:none;color:#060}#${NS} .pk-done .pk-tick{display:inline}#${NS} tr.pk-donerow td{opacity:.5}#${NS} .pk-list{overflow:auto;max-height:420px}#${NS} .pk-list th{position:sticky;top:0;z-index:1}#${NS} .pk-list td{white-space:nowrap;padding:1px 4px}#${NS} .pk-list tr:nth-child(odd) td{background:#fff5da}#${NS} .pk-list tr td.pk-off{background:#c4f0a8}#${NS} .pk-list tr:hover td{background:#f4d58a}
 				@media (max-width: 700px) {
 					#${NS}{padding:4px !important;font-size:13px}
 					#${NS} h3 span{float:none !important;display:block}
@@ -341,41 +349,42 @@
 		}
 		const unitBoxes = UNITS.filter(n => n !== 'snob' && n !== 'knight' && game_data.units.includes(n)).map(n =>
 			`<label><input type="checkbox" class="${NS}_unit" value="${n}" ${s.offUnits.includes(n) ? 'checked' : ''}> ${LABEL[n]}</label>`).join('');
-		const groupOpts = (groups.length ? groups : [{ id: '0', name: 'wszystkie' }]).map(g =>
+		const groupOpts = (groups.length ? groups : [{ id: '0', name: tx('wszystkie', 'all') }]).map(g =>
 			`<option value="${esc(g.id)}" ${String(g.id) === String(s.group) ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
 		$($('#content_value').length ? '#content_value' : '#mobileContent').first().prepend(`
 			<div id="${NS}" class="vis" style="padding:8px;margin-bottom:10px">
-				<h3 style="margin:0 0 6px 0">${NAME} <small>${VERSION}</small> <span style="float:right;font-size:12px">Zegar gry: <b id="${NS}_clock"></b></span></h3>
+				<h3 style="margin:0 0 6px 0">${NAME} <small>${VERSION}</small> <span style="float:right;font-size:12px">${tx(`Zegar gry`, `Server time`)}: <b id="${NS}_clock"></b></span></h3>
 				<table class="vis pk-form" style="width:100%">
-					<tr><th colspan="2">Cel: ${esc(target.name)} (${target.x}|${target.y})</th></tr>
-					<tr><td style="width:170px">Rodzaj</td><td>
-						<label><input type="radio" name="${NS}_mode" value="atak" ${s.mode === 'atak' ? 'checked' : ''}> <b>Atak</b></label> <small class="pk-hint">– off z każdej wioski o tej samej godzinie: sam off albo kareta (off + szlachcice z tej samej wioski)</small><br>
-						<label><input type="radio" name="${NS}_mode" value="klin" ${s.mode === 'klin' ? 'checked' : ''}> <b>Klin</b></label> <small class="pk-hint">– wojsko z każdej wioski wchodzi pomiędzy grube: na godzinę ataku przychodzącego</small></td></tr>
-					<tr><td>${s.mode === 'klin' ? 'Atak przychodzący' : 'Wejście offa'}</td><td>
-						<input type="text" id="${NS}_ldate" value="${esc(state.ldate || todayStr())}" placeholder="dd.mm.rrrr" style="width:80px" title="data (czas serwera)">
-						<input type="text" id="${NS}_ltime" value="${esc(splitLanding(s.landing)[1])}" placeholder="gg:mm:ss:mmm" style="width:95px" title="godzina gg:mm:ss:mmm (czas serwera)">
-						<small class="pk-hint">– data i godzina (czas serwera), ms opcjonalnie</small>
+					<tr><th colspan="2">${tx('Cel', 'Target')}: ${esc(target.name)} (${target.x}|${target.y})</th></tr>
+					<tr><td style="width:170px">${tx(`Rodzaj`, `Type`)}</td><td>
+						<label><input type="radio" name="${NS}_mode" value="atak" ${s.mode === 'atak' ? 'checked' : ''}> <b>${tx('Atak', 'Attack')}</b></label> <small class="pk-hint">${tx(`– off z każdej wioski o tej samej godzinie: sam off albo kareta (off + szlachcice z tej samej wioski)`, `– a nuke from every village arriving at the same time: nuke only or a noble train (nuke + nobles from the same village)`)}</small><br>
+						<label><input type="radio" name="${NS}_mode" value="klin" ${s.mode === 'klin' ? 'checked' : ''}> <b>${tx('Klin', 'Snipe')}</b></label> <small class="pk-hint">${tx(`– wojsko z każdej wioski wchodzi pomiędzy grube: na godzinę ataku przychodzącego`, `– troops from every village land between the nobles: at the time of the incoming attack`)}</small></td></tr>
+					<tr><td>${s.mode === 'klin' ? tx('Atak przychodzący', 'Incoming attack') : tx('Wejście offa', 'Arrival')}</td><td>
+						<input type="text" id="${NS}_ldate" value="${esc(state.ldate || todayStr())}" placeholder="${tx('dd.mm.rrrr', 'dd.mm.yyyy')}" style="width:80px" title="${tx('data (czas serwera)', 'date (server time)')}">
+						<input type="text" id="${NS}_ltime" value="${esc(splitLanding(s.landing)[1])}" placeholder="${tx('gg:mm:ss:mmm', 'hh:mm:ss:mmm')}" style="width:95px" title="${tx('godzina gg:mm:ss:mmm (czas serwera)', 'time hh:mm:ss:mmm (server time)')}">
+						<small class="pk-hint">${tx(`– data i godzina (czas serwera), ms opcjonalnie`, `– date and time (server time), ms optional`)}</small>
 						<span class="pk-klinonly"><small id="${NS}_fetchinfo" style="margin-left:4px"></small><br>
-						<textarea id="${NS}_incomings" rows="3" style="width:98%;margin-top:4px" placeholder="Wklej ataki z gry. Wpisze się czas ostatniego grubego z karety, a jeśli karety nie ma – czas ostatniego ataku (jeden atak = jego czas)."></textarea>
-						<small style="color:#b00"><b>Uwaga:</b> ataki wchodzące jeden po drugim w odstępie do 1 s skrypt traktuje jak karetę –
-						kilka offów w małym odstępie też może tak wyglądać. Sprawdź godziny ataków.</small></span></td></tr>
-					<tr class="pk-klinonly"><td style="vertical-align:top">Ataki na wioskę</td><td id="${NS}_own">${pageIncomingsHtml()}</td></tr>
-					<tr class="pk-atakonly"><td>Kareta</td><td>szlachciców w karecie: <input type="text" id="${NS}_nobles" value="${s.nobles}" style="width:25px">
-						${[0, 3, 4, 5].map(k => `<a href="#" class="${NS}_nq" data-n="${k}" style="${k === s.nobles ? 'font-weight:bold' : ''}">[${k ? k : 'sam off'}]</a>`).join(' ')}
-						<small class="pk-hint">(albo wpisz ile chcesz; 0 = sam off; 1. szlachcic idzie w offie)</small>
-						<span id="${NS}_reservebox" style="${s.nobles === 0 ? '' : 'display:none'}"><br>sam off – zostaw w wiosce eskortę na
-						<input type="text" id="${NS}_reserve" value="${s.reserve}" style="width:25px"> szlachciców <small>(0 = cały off)</small></span>
-						<br>eskorta każdego następnego szlachcica:
+						<textarea id="${NS}_incomings" rows="3" style="width:98%;margin-top:4px" placeholder="${tx(`Wklej ataki z gry. Wpisze się czas ostatniego grubego z karety, a jeśli karety nie ma – czas ostatniego ataku (jeden atak = jego czas).`, `Paste incoming attacks from the game. The time of the last noble of the train is filled in, or of the last attack if there is no train.`)}"></textarea>
+						<small style="color:#b00">${tx(`<b>Uwaga:</b> ataki wchodzące jeden po drugim w odstępie do 1 s skrypt traktuje jak karetę –
+						kilka offów w małym odstępie też może tak wyglądać. Sprawdź godziny ataków.`,
+						`<b>Note:</b> attacks arriving one after another within 1 s are treated as a noble train – several close nukes may look the same. Check the arrival times.`)}</small></span></td></tr>
+					<tr class="pk-klinonly"><td style="vertical-align:top">${tx(`Ataki na wioskę`, `Attacks on the village`)}</td><td id="${NS}_own">${pageIncomingsHtml()}</td></tr>
+					<tr class="pk-atakonly"><td>${tx('Kareta', 'Noble train')}</td><td>${tx('szlachciców w karecie', 'nobles in the train')}: <input type="text" id="${NS}_nobles" value="${s.nobles}" style="width:25px">
+						${[0, 3, 4, 5].map(k => `<a href="#" class="${NS}_nq" data-n="${k}" style="${k === s.nobles ? 'font-weight:bold' : ''}">[${k ? k : tx('sam off', 'nuke only')}]</a>`).join(' ')}
+						<small class="pk-hint">${tx(`(albo wpisz ile chcesz; 0 = sam off; 1. szlachcic idzie w offie)`, `(or enter any number; 0 = nuke only; the 1st noble goes with the nuke)`)}</small>
+						<span id="${NS}_reservebox" style="${s.nobles === 0 ? '' : 'display:none'}"><br>${tx('sam off – zostaw w wiosce eskortę na', 'nuke only – keep an escort in the village for')}
+						<input type="text" id="${NS}_reserve" value="${s.reserve}" style="width:25px"> ${tx('szlachciców', 'nobles')} <small>${tx('(0 = cały off)', '(0 = send everything)')}</small></span>
+						<br>${tx('eskorta każdego następnego szlachcica', 'escort of each further noble')}:
 						${escortInputs(s)}</td></tr>
-					<tr><td style="vertical-align:top">${s.mode === 'klin' ? 'Wojska w klinie' : 'Wojska w offie'}</td><td>
-						<label><input type="radio" name="${NS}_preset" value="off" ${s.preset === 'off' ? 'checked' : ''}> ofensywne</label> <small class="pk-hint">(Top, LK, ŁnK, CK, tarany, katapulty)</small>
-						<label><input type="radio" name="${NS}_preset" value="deff" ${s.preset === 'deff' ? 'checked' : ''}> defensywne</label> <small class="pk-hint">(Pik, Miecz, Łuk, CK)</small>
-						<label><input type="radio" name="${NS}_preset" value="all" ${s.preset === 'all' ? 'checked' : ''}> wszystkie</label>
-						<label><input type="radio" name="${NS}_preset" value="custom" ${s.preset === 'custom' ? 'checked' : ''}> własne:</label>
+					<tr><td style="vertical-align:top">${s.mode === 'klin' ? tx('Wojska w klinie', 'Troops in the snipe') : tx('Wojska w offie', 'Troops in the attack')}</td><td>
+						<label><input type="radio" name="${NS}_preset" value="off" ${s.preset === 'off' ? 'checked' : ''}> ${tx('ofensywne', 'offensive')}</label> <small class="pk-hint">${tx(`(Top, LK, ŁnK, CK, tarany, katapulty)`, `(Axe, LC, MA, HC, rams, catapults)`)}</small>
+						<label><input type="radio" name="${NS}_preset" value="deff" ${s.preset === 'deff' ? 'checked' : ''}> ${tx('defensywne', 'defensive')}</label> <small class="pk-hint">${tx(`(Pik, Miecz, Łuk, CK)`, `(Spear, Sword, Archer, HC)`)}</small>
+						<label><input type="radio" name="${NS}_preset" value="all" ${s.preset === 'all' ? 'checked' : ''}> ${tx('wszystkie', 'all')}</label>
+						<label><input type="radio" name="${NS}_preset" value="custom" ${s.preset === 'custom' ? 'checked' : ''}> ${tx('własne', 'custom')}:</label>
 						<span id="${NS}_custom" style="${s.preset === 'custom' ? '' : 'display:none'}">${unitBoxes}</span>
-						<br><small class="pk-atakonly pk-hint">Przy karecie 1. szlachcic idzie w offie, a od offa odejmowana jest eskorta pozostałych szlachciców.</small></td></tr>
-					<tr><td>Wioski</td><td>grupa <select id="${NS}_group">${groupOpts}</select>
-						&nbsp; off co najmniej <input type="text" id="${NS}_minpop" value="${s.minPop}" style="width:50px"> populacji</td></tr>
+						<br><small class="pk-atakonly pk-hint">${tx(`Przy karecie 1. szlachcic idzie w offie, a od offa odejmowana jest eskorta pozostałych szlachciców.`, `In a noble train the 1st noble goes with the nuke, and the escort of the other nobles is taken from the nuke.`)}</small></td></tr>
+					<tr><td>${tx('Wioski', 'Villages')}</td><td>${tx('grupa', 'group')} <select id="${NS}_group">${groupOpts}</select>
+						&nbsp; ${tx('off co najmniej', 'at least')} <input type="text" id="${NS}_minpop" value="${s.minPop}" style="width:50px"> ${tx('populacji', 'population')}</td></tr>
 				</table>
 				<div id="${NS}_out" style="margin-top:6px"></div>
 			</div>`);
@@ -407,7 +416,9 @@
 		$('#' + NS).on('input change', 'table:first input', function () {
 			const modeChanged = this.name === `${NS}_mode` || this.name === `${NS}_preset`;
 			if (this.name === `${NS}_preset`) { $(`#${NS}_custom`).toggle(this.value === 'custom'); }
-			state.s = read(); storageSet('ustawienia', state.s);
+			const next = read();
+			if (!modeChanged && JSON.stringify(next) === JSON.stringify(state.s)) { return; }   // samo wyjście z pola: nie odświeżaj, bo przepadłoby kliknięcie w atak
+			state.s = next; storageSet('ustawienia', state.s);
 			$(`#${NS}_reservebox`).toggle(state.s.nobles === 0);
 			if (modeChanged) { render(state); return; }
 			draw(state);
@@ -415,7 +426,7 @@
 		$('#' + NS).on('click', `#${NS}_escmore`, function (e) {
 			e.preventDefault();
 			const box = $(`#${NS}_escother`).toggle();
-			$(this).text(box.is(':visible') ? '[własne ▲]' : '[własne ▼]');
+			$(this).text(box.is(':visible') ? tx('[własne ▲]', '[custom ▲]') : tx('[własne ▼]', '[custom ▼]'));
 			// rozwinięcie „własne” = własna eskorta od zera: Top i LK na 0
 			if (box.is(':visible')) { $(`.${NS}_esc[data-unit="axe"], .${NS}_esc[data-unit="light"]`).val(0).first().trigger('input'); }
 		});
@@ -434,16 +445,16 @@
 			const found = lastNobleTime($(`#${NS}_incomings`).val());
 			const t = found && found.text;
 			const info = $(`#${NS}_fetchinfo`);
-			if (!t) { info.text($(`#${NS}_incomings`).val().trim() ? 'nie znalazłem ataków we wklejce – wpisz godzinę ręcznie' : ''); return; }
+			if (!t) { info.text($(`#${NS}_incomings`).val().trim() ? tx('nie znalazłem ataków we wklejce – wpisz godzinę ręcznie', 'no attacks found in the pasted text – enter the time manually') : ''); return; }
 			const [d, tm] = splitLanding(t);
 			$(`#${NS}_ldate`).val(d); $(`#${NS}_ltime`).val(tm);
 			state.ldate = d; state.dateManual = true;
-			info.text(found.kareta ? 'z karety (ostatni gruby)' : 'z ataków – brak karety, wzięty ostatni atak');
+			info.text(found.kareta ? tx('z karety (ostatni gruby)', 'from the noble train (last noble)') : tx('z ataków – brak karety, wzięty ostatni atak', 'no noble train – last attack used'));
 			state.s = read(); storageSet('ustawienia', state.s);
 			draw(state);
 		};
 		$('#' + NS).on('input', `#${NS}_ltime, #${NS}_ldate`, function () {
-			$(`#${NS}_fetchinfo`).text('ręcznie');
+			$(`#${NS}_fetchinfo`).text(tx('ręcznie', 'manual'));
 			if (this.id === `${NS}_ldate`) { state.dateManual = true; }
 		});
 		$('#' + NS).on('input', `#${NS}_incomings`, fillFromIncomings);
@@ -452,21 +463,27 @@
 			const [d, tm] = splitLanding(String($(this).data('time')));
 			$(`#${NS}_ldate`).val(d); $(`#${NS}_ltime`).val(tm);
 			state.ldate = d; state.dateManual = true;
-			$(`#${NS}_fetchinfo`).text('z ataków na wioskę');
+			$(`#${NS}_fetchinfo`).text(tx('z ataków na wioskę', 'from the attacks on the village'));
 			state.s = read(); storageSet('ustawienia', state.s);
 			draw(state);
 		});
 		$('#' + NS).on('change', `#${NS}_group`, async () => {
 			state.s = read(); storageSet('ustawienia', state.s);
-			$(`#${NS}_out`).html('<p>Wczytuję wojska z grupy…</p>');
+			$(`#${NS}_out`).html(`<p>${tx('Wczytuję wojska z grupy…', 'Loading troops of the group…')}</p>`);
 			try { Object.assign(state, await loadVillages(state.s.group)); draw(state); }
-			catch (ex) { $(`#${NS}_out`).html(`<p style="color:#b00"><b>${esc(typeof ex === 'string' ? ex : 'nie udało się wczytać wojsk.')}</b></p>`); }
+			catch (ex) { $(`#${NS}_out`).html(`<p style="color:#b00"><b>${esc(typeof ex === 'string' ? ex : tx('nie udało się wczytać wojsk.', 'could not load the troops.'))}</b></p>`); }
 		});
 		$('#' + NS).on('click', `#${NS}_bb`, function (e) {
 			e.preventDefault();
 			const box = $(`#${NS}_bbbox`).show().find('textarea');
-			box.val(state.bb || '').trigger('focus').trigger('select');
-			try { navigator.clipboard && navigator.clipboard.writeText(state.bb || '').catch(() => {}); } catch (ex) { /* ręczne kopiowanie */ }
+			const text = state.bb ? state.bb() : '';
+			box.val(text).trigger('focus').trigger('select');
+			try { navigator.clipboard && navigator.clipboard.writeText(text).catch(() => {}); } catch (ex) { /* ręczne kopiowanie */ }
+		});
+		// lewy albo środkowy przycisk myszy
+		$('#' + NS).on('click auxclick', `.${NS}_go`, function (e) {
+			if (e.type === 'auxclick' && e.button !== 1) { return; }
+			markOpened(state, Number($(this).data('id')));
 		});
 		draw(state);
 		startClock();
@@ -475,51 +492,80 @@
 	const unitHeads = () => UNITS.filter(n => game_data.units.includes(n) && n !== 'knight');
 	const unitCells = (v, off) => unitHeads().map(n => {
 		const c = v.units[n] || 0;
-		return `<td class="num ${c ? (off && off[n] || n === 'snob' ? 'pk-off' : '') : 'pk-zero'}">${c}</td>`;
+		return `<td class="num ${c ? (off && off[n] ? 'pk-off' : 'pk-rest') : 'pk-zero'}">${c}</td>`;
 	}).join('');
-	const cmdCell = (c, v, target, label) => (c
-		? `<td class="pk-cmd" data-send="${c.send}"><a href="${placeLink(v, target, c.units)}">${label}</a><br><small>${fmtShort(c.send)}</small><br><span class="pk-cd"></span></td>`
-		: '<td></td>');
+	// otwarte ataki (dla celu, godziny i trybu) – pamiętane, bo klik otwiera Plac i strona z listą znika
+	const openedKey = state => `${state.target.id}_${state.s.landing}_${state.s.mode}`;
+	const openedList = state => (storageGet('otwarte') || {})[openedKey(state)] || [];
+	function markOpened(state, id) {
+		const all = storageGet('otwarte') || {}, key = openedKey(state), list = all[key] || [];
+		delete all[key];
+		const last = Object.entries(all).slice(-9);   // pamiętaj 10 ostatnich planów
+		storageSet('otwarte', Object.fromEntries([...last, [key, list.includes(id) ? list : [...list, id]]]));
+		$(`#${NS} .pk-cmd[data-id="${id}"]`).addClass('pk-done').closest('tr').addClass('pk-donerow');
+		tick();
+	}
+	const villageCell = r => `<td class="pk-name" title="${fields(r.dist)}"><b>${esc(r.v.name)}</b> (${r.v.x}|${r.v.y}) K${Math.floor(r.v.y / 100)}${Math.floor(r.v.x / 100)}</td>`;
+	const cmdCell = (c, v, target, label, done) => `<td class="pk-time">${fmtShort(c.send)}</td><td class="pk-time"><span class="pk-cd"></span></td>
+		<td class="pk-cmd${done ? ' pk-done' : ''}" data-send="${c.send}" data-id="${v.id}"><a class="${NS}_go" data-id="${v.id}" href="${placeLink(v, target, c.units)}"><b>${label}</b></a> <span class="pk-tick" title="${tx('otwarte', 'opened')}">✓</span></td>`;
+
+	// Gdy część wiosek nie zdąży: od której godziny wejścia zdążą wszystkie (w Klinie godzina jest z góry narzucona)
+	function lateInfo(sends, shown, landing, klin) {
+		if (shown === sends.length) { return ''; }
+		const from = send => fmtShort(Math.ceil((nowMs() + landing - send) / 60000) * 60000).slice(0, 11);
+		const none = shown ? '' : `<b>${tx('Na tę godzinę żadna wioska nie zdąży.', 'No village can arrive at this time.')}</b> `;
+		if (klin) { return none && `<br>${none}`; }
+		return `<br><small>${none}${shown ? tx('Pozostałe są za daleko na tę godzinę. ', 'The others are too far away for this time. ') : `${tx('Najbliższa zdąży przy wejściu od', 'The nearest one can arrive from')} <b>${from(Math.max(...sends))}</b>. `}${tx('Wszystkie zdążą przy wejściu od', 'All can arrive from')} <b>${from(Math.min(...sends))}</b>.</small>`;
+	}
 
 	function draw(state) {
 		const { s, target, speeds, villages } = state;
 		const out = $(`#${NS}_out`);
 		const landing = parseLanding(s.landing);
-		if (!s.landing) { out.html(`<p>Wpisz ${s.mode === 'klin' ? 'godzinę ataku przychodzącego' : 'godzinę wejścia offa'}.</p>`); return; }
-		if (landing === null) { out.html('<p style="color:#b00"><b>Godzina wejścia: wpisz np. 27.11.2026 20:15:30:000</b></p>'); return; }
+		if (!s.landing) { out.html(`<p>${s.mode === 'klin' ? tx('Wpisz godzinę ataku przychodzącego.', 'Enter the time of the incoming attack.') : tx('Wpisz godzinę wejścia offa.', 'Enter the arrival time.')}</p>`); return; }
+		if (landing === null) { out.html(`<p style="color:#b00"><b>${tx('Godzina wejścia: wpisz np. 27.11.2026 20:15:30:000', 'Arrival: enter e.g. 27.11.2026 20:15:30:000')}</b></p>`); return; }
+		const cmdHeads = `<th>${tx('Czas wyjścia', 'Send at')}</th><th>${tx('Za', 'In')}</th><th>${tx('Rozkaz', 'Command')}</th>`;
 		const heads = unitHeads().map(n => `<th><img src="${image_base}unit/unit_${n}.webp" title="${n}" alt="${LABEL[n]}"></th>`).join('');
-		const bbLink = `<a href="#" id="${NS}_bb">[rozpiska BB]</a>
+		const bbLink = `<a href="#" id="${NS}_bb">[${tx('rozpiska BB', 'BB code list')}]</a>
 			<div id="${NS}_bbbox" style="display:none;margin:4px 0"><textarea rows="5" style="width:98%" readonly></textarea><br>
-				<small>Skopiowane do schowka (jeśli przeglądarka pozwoliła).</small></div>`;
-		const foot = `<p style="margin:4px 0 0 0"><small>Na zielono: rozkaz jeszcze zdąży. Link otwiera Plac z wpisanymi wojskami i celem – ${s.mode === 'klin'
-			? 'klin wysyłasz sam jako <b>Wsparcie</b> (albo Atak, jeśli klin ma atakować), o godzinie z tabeli.' : 'atak wysyłasz sam, o godzinie z tabeli.'}</small></p>`;
+				<small>${tx(`Skopiowane do schowka (jeśli przeglądarka pozwoliła).`, `Copied to the clipboard (if the browser allowed it).`)}</small></div>`;
+		const foot = `<p style="margin:4px 0 0 0"><small>${tx('Rozkaz otwiera Plac tej wioski z wpisanymi wojskami i celem.', 'The command opens the rally point of that village with troops and target filled in.')} ${s.mode === 'klin'
+			? tx('Klin wysyłasz sam jako <b>Wsparcie</b> (albo Napad, jeśli klin ma atakować), o godzinie z tabeli.', 'You send the snipe yourself as <b>Support</b> (or Attack, if it should attack), at the time shown in the table.')
+			: tx('Atak wysyłasz sam, o godzinie z tabeli.', 'You send the attack yourself, at the time shown in the table.')}
+			${tx('✓ znaczy tylko, że rozkaz był już kliknięty.', '✓ only means that the command was already clicked.')}</small></p>`;
+		const opened = openedList(state);
+		const row = r => `<tr class="${opened.includes(r.v.id) ? 'pk-donerow' : ''}">`;
 
 		if (s.mode === 'klin' || s.nobles === 0) {   // klin albo sam off: z każdej wioski jeden rozkaz
 			const klin = s.mode === 'klin';
 			const land = landing;
-			const rows = planAttacks(villages, target, s, speeds, land, klin ? 0 : s.reserve);
-			state.bb = bbAttacks(rows, target, land, klin ? 'klin – wejście' : 'wejście');
-			out.html(`<p style="margin:0 0 4px 0">${klin ? 'Klinów' : 'Ataków'}: <b>${rows.length}</b> z ${villages.length} wiosek, wejście: <b>${fmtTime(land, true)}</b>. ${bbLink}</p>
-				<div style="overflow-x:auto"><table class="vis" style="width:100%"><tr><th>Wioska</th>${heads}<th>Pop.</th><th>Atak</th></tr>
-				${rows.map(r => `<tr><td><b>${esc(r.v.name)}</b><br><small>${r.v.x}|${r.v.y} · ${r.dist.toFixed(1).replace('.', ',')} pola</small></td>
-					${unitCells(r.v, r.off.units)}<td class="num">${r.off.pop}</td>${cmdCell(r.off, r.v, target, klin ? 'Klin' : 'Atak')}</tr>`).join('')
-					|| `<tr><td colspan="${unitHeads().length + 3}"><small>żadna wioska nie spełnia warunków</small></td></tr>`}
+			const all = planAttacks(villages, target, s, speeds, land, klin ? 0 : s.reserve);
+			const inTime = () => all.filter(r => r.off.send > nowMs());
+			const rows = inTime();
+			state.bb = () => bbAttacks(inTime(), target, land, klin ? tx('klin – wejście', 'snipe – arrival') : tx('wejście', 'arrival'));
+			out.html(`<p style="margin:0 0 4px 0">${klin ? tx('Klinów', 'Snipes') : tx('Ataków', 'Attacks')}: <b class="pk-count">${rows.length}</b> ${tx(`z ${villages.length} wiosek, wejście`, `of ${villages.length} villages, arrival`)}: <b>${fmtTime(land, true)}</b>. ${bbLink}${lateInfo(all.map(r => r.off.send), rows.length, land, klin)}</p>
+				<div class="pk-list"><table class="vis" style="width:100%"><tr><th>${tx('Wioska', 'Village')}</th>${heads}<th>Pop.</th>${cmdHeads}</tr>
+				${rows.map(r => `${row(r)}${villageCell(r)}${unitCells(r.v, r.off.units)}<td class="num">${r.off.pop}</td>
+					${cmdCell(r.off, r.v, target, klin ? tx('Klin', 'Snipe') : tx('Atak', 'Attack'), opened.includes(r.v.id))}</tr>`).join('')
+					|| `<tr><td colspan="${unitHeads().length + 3}"><small>${all.length ? tx('żadna wioska nie zdąży na tę godzinę', 'no village can arrive at this time') : tx('żadna wioska nie spełnia warunków', 'no village meets the conditions')}</small></td></tr>`}
 				</table></div>${foot}`);
 			tick();
 			return;
 		}
 
 		{   // atak z karetą
-			const rows = planKarety(villages, target, s, speeds, landing);
-			state.bb = bbKarety(rows, target, s, landing);
-			out.html(`<p style="margin:0 0 4px 0">Kareta – off + <b>${s.nobles}</b> szlachciców z jednej wioski, wejście <b>${fmtTime(landing, true)}</b>.
-				Wiosek z ${s.nobles} szlachcicami i eskortą: <b>${rows.length}</b>. ${bbLink}</p>
-				<div style="overflow-x:auto"><table class="vis" style="width:100%"><tr><th>Wioska</th>${heads}<th>Pop. offa</th><th>Kareta</th></tr>
-				${rows.map(r => `<tr><td><b>${esc(r.v.name)}</b><br><small>${r.v.x}|${r.v.y} · ${r.dist.toFixed(1).replace('.', ',')} pola</small></td>
-					${unitCells(r.v, r.off)}<td class="num">${r.pop}</td>${cmdCell(r.cmd, r.v, target, `Kareta (${r.pop} + ${s.nobles} szl.)`)}</tr>`).join('')
-					|| `<tr><td colspan="${unitHeads().length + 3}"><small>żadna wioska nie ma ${s.nobles} szlachciców (1. w offie, pozostali z eskortą ${escortText(s) || 'bez eskorty'} na każdego)</small></td></tr>`}
+			const all = planKarety(villages, target, s, speeds, landing);
+			const inTime = () => all.filter(r => r.cmd.send > nowMs());
+			const rows = inTime();
+			state.bb = () => bbKarety(inTime(), target, s, landing);
+			out.html(`<p style="margin:0 0 4px 0">${tx('Kareta – off', 'Noble train – nuke')} + <b>${s.nobles}</b> ${tx('szlachciców z jednej wioski, wejście', 'nobles from one village, arrival')} <b>${fmtTime(landing, true)}</b>.
+				${tx(`Wiosek z ${s.nobles} szlachcicami i eskortą, które zdążą`, `Villages with ${s.nobles} nobles and escort that can arrive in time`)}: <b class="pk-count">${rows.length}</b>. ${bbLink}${lateInfo(all.map(r => r.cmd.send), rows.length, landing, false)}</p>
+				<div class="pk-list"><table class="vis" style="width:100%"><tr><th>${tx('Wioska', 'Village')}</th>${heads}<th>${tx('Pop. offa', 'Nuke pop.')}</th>${cmdHeads}</tr>
+				${rows.map(r => `${row(r)}${villageCell(r)}${unitCells(r.v, r.cmd.units)}<td class="num">${r.pop}</td>
+					${cmdCell(r.cmd, r.v, target, tx(`Kareta (${s.nobles})`, `Train (${s.nobles})`), opened.includes(r.v.id))}</tr>`).join('')
+					|| `<tr><td colspan="${unitHeads().length + 3}"><small>${all.length ? tx('żadna wioska nie zdąży na tę godzinę', 'no village can arrive at this time') : tx(`żadna wioska nie ma ${s.nobles} szlachciców (1. w offie, pozostali z eskortą: ${escortText(s) || 'brak'})`, `no village has ${s.nobles} nobles (1st with the nuke, the others with escort: ${escortText(s) || 'none'})`)}</small></td></tr>`}
 				</table></div>${foot}
-				<p style="margin:2px 0 0 0"><small>Link otwiera Plac z wpisanym offem i 1. szlachcicem; pozostałych szlachciców (z eskortą) dodajesz do karety na Placu. Godzina wysyłki liczona tempem szlachcica.</small></p>`);
+				<p style="margin:2px 0 0 0"><small>${tx(`Link otwiera Plac z wpisanym offem i 1. szlachcicem; pozostałych szlachciców (z eskortą) dodajesz do karety na Placu. Godzina wysyłki liczona tempem szlachcica.`, `The rally point opens with the nuke and the 1st noble; add the other nobles (with escort) to the train there. Sending time is based on the speed of the nobleman.`)}</small></p>`);
 			tick();
 			return;
 		}
@@ -532,8 +578,12 @@
 		$(`#${NS}_clock`).text(fmtTime(now));
 		$(`#${NS} .pk-cmd`).each(function () {
 			const left = Number($(this).data('send')) - now;
-			$(this).toggleClass('pk-ok', left > 0);
-			$(this).find('.pk-cd').text(fmtLeft(left)).toggleClass('pk-soon', left > 0 && left < 10000).toggleClass('pk-late', left < 0);
+			if (left < -60000) {   // spóźnione znikają po minucie
+				$(this).closest('tr').remove();
+				$(`#${NS} .pk-count`).text($(`#${NS} .pk-cmd`).length);
+				return;
+			}
+			$(this).closest('tr').find('.pk-cd').text(fmtLeft(left)).toggleClass('pk-soon', left > 0 && left < 10000).toggleClass('pk-late', left < 0);
 		});
 	}
 	function startClock() {
@@ -543,13 +593,13 @@
 
 	// ---------- Start ----------
 	async function main() {
-		if (typeof game_data === 'undefined') { notify(`${NAME}: uruchom skrypt w grze.`); return; }
+		if (typeof game_data === 'undefined') { notify(`${NAME}: ${tx(`uruchom skrypt w grze.`, `run the script in the game.`)}`); return; }
 		if (!game_data.features || !game_data.features.Premium || !game_data.features.Premium.active) {
-			notify(`${NAME}: skrypt korzysta z Przeglądu wojsk, który wymaga Konta Premium.`, 'ErrorMessage'); return;
+			notify(`${NAME}: ${tx(`skrypt korzysta z Przeglądu wojsk, który wymaga Konta Premium.`, `the script uses the troops overview, which requires a Premium Account.`)}`, 'ErrorMessage'); return;
 		}
 		$('#' + NS).remove();   // drugi start: stary panel nie może mieszać się z odczytem strony
 		const target = readTarget();
-		if (!target) { notify(`${NAME}: otwórz stronę informacji o wiosce celu albo okno swojej wioski i uruchom skrypt ponownie.`, 'ErrorMessage'); return; }
+		if (!target) { notify(`${NAME}: ${tx(`otwórz stronę informacji o wiosce celu albo okno swojej wioski i uruchom skrypt ponownie.`, `open the info page of the target village or the overview of your own village and run the script again.`)}`, 'ErrorMessage'); return; }
 		const s = loadSettings();
 		if (target.own) { s.mode = 'klin'; }
 		const [speeds, data] = await Promise.all([unitSpeeds(), loadVillages(s.group)]);
@@ -559,7 +609,7 @@
 	if (Date.now() - (window[NS + '_lastRun'] || 0) < 500) { return; } // gra potrafi wykonać skrót dwa razy naraz
 	window[NS + '_lastRun'] = Date.now();
 	main().catch(ex => {
-		notify(NAME + ': ' + (typeof ex === 'string' ? ex : 'błąd – ' + (ex && ex.message ? ex.message : ex)), 'ErrorMessage');
+		notify(NAME + ': ' + (typeof ex === 'string' ? ex : tx('błąd', 'error') + ' – ' + (ex && ex.message ? ex.message : ex)), 'ErrorMessage');
 		console.error(NAME, ex);
 	});
 })();
