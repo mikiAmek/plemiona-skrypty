@@ -1,5 +1,5 @@
 /*
- * Planer v2.4.6
+ * Planer v2.5.0
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -32,9 +32,10 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer', 'Attack Planner (Planer)');
-	const VERSION = 'v2.4.6';
+	const VERSION = 'v2.5.0';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
+	const TROOPS = UNITS.filter(n => n !== 'snob');   // szlachciców ustawia osobne pole z liczbą
 	const POP = { spear: 1, sword: 1, axe: 1, archer: 1, spy: 2, light: 4, marcher: 5, heavy: 6, ram: 5, catapult: 8, knight: 10, snob: 100 };
 	const LABEL = tx(
 		{ spear: 'Pik', sword: 'Miecz', axe: 'Top', archer: 'Łuk', spy: 'Zw', light: 'LK', marcher: 'ŁnK', heavy: 'CK', ram: 'Tar', catapult: 'Kat', knight: 'Ryc', snob: 'Szl' },
@@ -44,7 +45,7 @@
 		{ spear: 'Spear fighter', sword: 'Swordsman', axe: 'Axeman', archer: 'Archer', spy: 'Scout', light: 'Light cavalry', marcher: 'Mounted archer', heavy: 'Heavy cavalry', ram: 'Ram', catapult: 'Catapult', knight: 'Paladin', snob: 'Nobleman' });
 	const DEFAULTS = {
 		mode: 'atak', landing: '', nobles: 4, reserve: 0, escortFirst: { axe: 100, light: 100 }, escort: { axe: 20, light: 20 }, minPop: 0, group: '0', preset: 'off',
-		offUnits: ['axe', 'light', 'marcher', 'heavy', 'ram', 'catapult']
+		offUnits: ['axe', 'light', 'marcher', 'heavy', 'ram', 'catapult'], own: { own1: null, own2: null }
 	};
 
 	const ESCORT_UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult'];
@@ -172,8 +173,10 @@
 		s.reserve = Math.min(num(s.reserve, 0), 10);
 		s.minPop = num(s.minPop, 0);
 		if (!['atak', 'klin'].includes(s.mode)) { s.mode = 'atak'; }
-		if (!['off', 'deff', 'all', 'custom'].includes(s.preset)) { s.preset = 'off'; }
-		if (!Array.isArray(s.offUnits)) { s.offUnits = DEFAULTS.offUnits.slice(); }
+		const troops = list => (Array.isArray(list) ? list.filter(n => TROOPS.includes(n)) : null);
+		s.offUnits = troops(s.offUnits) || DEFAULTS.offUnits.slice();
+		s.own = { own1: troops(s.own && s.own.own1), own2: troops(s.own && s.own.own2) };
+		if (!['off', 'deff', 'all', 'custom'].includes(s.preset) && !s.own[s.preset]) { s.preset = 'off'; }
 		return s;
 	}
 
@@ -245,9 +248,8 @@
 	// jednostki w offie: gotowy wybór albo własny (zaznaczenia schowane pod „inne jednostki”)
 	const OFF_UNITS = ['axe', 'light', 'marcher', 'heavy', 'ram', 'catapult'];
 	const DEFF_UNITS = ['spear', 'sword', 'archer', 'heavy'];
-	const offUnitsOf = s => (s.preset === 'all' ? UNITS.filter(n => n !== 'snob')   // liczbę szlachciców ustawia osobne pole
-		
-		: s.preset === 'custom' ? s.offUnits : s.preset === 'deff' ? DEFF_UNITS : OFF_UNITS);
+	// off, deff, all – stałe; own1, own2 – zapamiętane przez gracza; custom – jednorazowy wybór ikonami
+	const offUnitsOf = s => ({ off: OFF_UNITS, deff: DEFF_UNITS, all: TROOPS, custom: s.offUnits }[s.preset] || s.own[s.preset] || []);
 	const travelMs = (dist, speed) => Math.round(dist * speed * 60) * 1000;   // gra zaokrągla do pełnej sekundy
 
 	// eskorta k szlachciców razem; withFirst: pierwszy ma własną (szlachcice wysyłani później, bez offa)
@@ -265,9 +267,7 @@
 		const left = Object.assign({}, u);
 		Object.keys(keep).forEach(n => { left[n] = (u[n] || 0) - keep[n]; });
 		const off = {};
-		// szlachcic: w karecie dolicza go planKarety; bez karety wysyłamy jednego, bo w jednym ataku liczy się tylko jeden
-		const noble = s.mode === 'klin' || s.nobles === 0;
-		offUnitsOf(s).forEach(n => { if (left[n] > 0 && (n !== 'snob' || noble)) { off[n] = n === 'snob' ? 1 : left[n]; } });
+		offUnitsOf(s).forEach(n => { if (left[n] > 0) { off[n] = left[n]; } });
 		const pop = Object.keys(off).reduce((t, n) => t + off[n] * POP[n], 0);
 		// klin wysyłany jest jako Wsparcie, a wsparcie z rycerzem idzie w całości jego tempem
 		const offSpeed = s.mode === 'klin' && off.knight ? speeds.knight : Math.max(0, ...Object.keys(off).map(n => speeds[n] || 0));
@@ -305,7 +305,7 @@
 			const units = Object.assign({}, i.off, { snob: 1 });
 			const cmd = { kind: 'Kareta', units, pop: i.pop, land: landing, send: landing - travel };
 			return { v, dist: i.dist, pop: i.pop, off: i.off, cmd };
-		}).filter(r => r.pop > 0 && r.pop >= s.minPop).sort((a, b) => a.cmd.send - b.cmd.send);
+		}).filter(r => (r.pop > 0 || !offUnitsOf(s).length) && r.pop >= s.minPop).sort((a, b) => a.cmd.send - b.cmd.send);
 	}
 
 	// Plac z wpisanymi wojskami (ten sam mechanizm co „Wstaw na plac” w symulatorze) – atak klika gracz
@@ -338,7 +338,7 @@
 		const others = ESCORT_UNITS.filter(n => n !== 'axe' && n !== 'light' && game_data.units.includes(n));
 		const open = others.some(n => units[n]);
 		return `<span class="${NS}_escrow" data-kind="${kind}" style="${escortKinds(s)[kind] ? '' : 'display:none'}"><br>${ESCORT_LABEL[kind]}: ${box('axe')} ${box('light')}
-			<a href="#" class="${NS}_escmore">[${tx('własne', 'custom')}${open ? ' ▲' : ' ▼'}]</a>
+			<a href="#" class="${NS}_escmore">[${tx('inne jednostki', 'other units')}${open ? ' ▲' : ' ▼'}]</a>
 			<span class="${NS}_escother" style="${open ? '' : 'display:none'}"><br>${others.map(box).join(' ')}</span></span>`;
 	}
 	function pageIncomingsHtml() {
@@ -357,7 +357,7 @@
 		if (!$('#' + NS + '_css').length) {
 			$('head').append(`<style id="${NS}_css">#${NS} label{display:inline;margin:0 6px 0 0;white-space:nowrap}#${NS} input{vertical-align:middle}
 				#${NS} small{color:#5a4a2a}#${NS} td.num{text-align:right}#${NS} .pk-late{color:#999;text-decoration:line-through}
-				#${NS} .pk-soon{color:#b00;font-weight:bold}#${NS} .pk-zero{color:#ccc}#${NS} .pk-rest{color:#999}#${NS} .pk-off{font-weight:bold}#${NS} .pk-units{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 4px 0}#${NS} .pk-unit{margin:0;padding:4px 7px;border:1px solid #c1a264;border-radius:3px;background:#fff5da;cursor:pointer;line-height:0}#${NS} .pk-unit img{opacity:.35}#${NS} .pk-unit input,#${NS} .pk-preset input{position:absolute;opacity:0;width:0;height:0;margin:0}#${NS} .pk-lock{cursor:default}#${NS} .pk-unit.pk-lock,#${NS} .pk-unit:has(:checked){background:#c4f0a8;border-color:#4a8a1e}#${NS} .pk-unit.pk-lock img,#${NS} .pk-unit:has(:checked) img{opacity:1}#${NS} .pk-preset{margin:0 0 0 6px}#${NS} .pk-preset span{cursor:pointer;color:#603000;font-weight:bold;padding:1px 6px;border:1px solid #c1a264;border-radius:3px;background:#fff5da}#${NS} .pk-preset :checked+span{background:#c4f0a8;border-color:#4a8a1e}#${NS} .pk-tick{display:none;color:#060}#${NS} .pk-done .pk-tick{display:inline}#${NS} tr.pk-donerow td{opacity:.5}#${NS} .pk-list{overflow:auto;max-height:420px}#${NS} .pk-list th{position:sticky;top:0;z-index:1}#${NS} .pk-list td{white-space:nowrap;padding:1px 4px}#${NS} .pk-list tr:nth-child(odd) td{background:#fff5da}#${NS} .pk-list tr td.pk-off{background:#c4f0a8}#${NS} .pk-list tr:hover td{background:#f4d58a}
+				#${NS} .pk-soon{color:#b00;font-weight:bold}#${NS} .pk-zero{color:#ccc}#${NS} .pk-rest{color:#999}#${NS} .pk-off{font-weight:bold}#${NS} .pk-units{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 4px 0}#${NS} .pk-unit{margin:0;padding:4px 7px;border:1px solid #c1a264;border-radius:3px;background:#fff5da;cursor:pointer;line-height:0}#${NS} .pk-unit img{opacity:.35}#${NS} .pk-unit input,#${NS} .pk-preset input{position:absolute;opacity:0;width:0;height:0;margin:0}#${NS} .pk-unit:has(:checked){background:#c4f0a8;border-color:#4a8a1e}#${NS} .pk-unit:has(:checked) img{opacity:1}#${NS} .pk-preset{margin:0 0 0 6px}#${NS} .pk-preset span{cursor:pointer;color:#603000;font-weight:bold;padding:1px 6px;border:1px solid #c1a264;border-radius:3px;background:#fff5da}#${NS} .pk-preset :checked+span{background:#c4f0a8;border-color:#4a8a1e}#${NS} .pk-tick{display:none;color:#060}#${NS} .pk-done .pk-tick{display:inline}#${NS} tr.pk-donerow td{opacity:.5}#${NS} .pk-list{overflow:auto;max-height:420px}#${NS} .pk-list th{position:sticky;top:0;z-index:1}#${NS} .pk-list td{white-space:nowrap;padding:1px 4px}#${NS} .pk-list tr:nth-child(odd) td{background:#fff5da}#${NS} .pk-list tr td.pk-off{background:#c4f0a8}#${NS} .pk-list tr:hover td{background:#f4d58a}
 				@media (max-width: 700px) {
 					#${NS}{padding:4px !important;font-size:13px}
 					#${NS} h3 span{float:none !important;display:block}
@@ -371,10 +371,10 @@
 					#${NS} textarea{font-family:inherit;font-size:13px}
 				}</style>`);
 		}
-		const unitBoxes = UNITS.filter(n => game_data.units.includes(n)).map(n =>
-			`<label class="pk-unit${n === 'snob' ? ' pk-noble' : ''}" title="${UNIT_NAME[n]}"><input type="checkbox" class="${NS}_unit" value="${n}" ${offUnitsOf(s).includes(n) ? 'checked' : ''}><img src="${image_base}unit/unit_${n}.webp" alt="${LABEL[n]}"></label>`).join('');
-		// gotowe zestawy; kliknięcie ikony zmienia zestaw na własny
-		const presets = [['off', tx('ofensywne', 'offensive')], ['deff', tx('defensywne', 'defensive')], ['all', tx('wszystkie', 'all')]].map(([v, name]) =>
+		const unitBoxes = TROOPS.filter(n => game_data.units.includes(n)).map(n =>
+			`<label class="pk-unit" title="${UNIT_NAME[n]}"><input type="checkbox" class="${NS}_unit" value="${n}" ${offUnitsOf(s).includes(n) ? 'checked' : ''}><img src="${image_base}unit/unit_${n}.webp" alt="${LABEL[n]}"></label>`).join('');
+		const presets = [['off', tx('ofensywne', 'offensive')], ['deff', tx('defensywne', 'defensive')], ['all', tx('wszystkie', 'all')],
+			['own1', tx('własne 1', 'custom 1')], ['own2', tx('własne 2', 'custom 2')]].map(([v, name]) =>
 			`<label class="pk-preset"><input type="radio" name="${NS}_preset" value="${v}" ${s.preset === v ? 'checked' : ''}><span>${name}</span></label>`).join('');
 		const groupOpts = (groups.length ? groups : [{ id: '0', name: tx('wszystkie', 'all') }]).map(g =>
 			`<option value="${esc(g.id)}" ${String(g.id) === String(s.group) ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
@@ -396,7 +396,7 @@
 						kilka offów w małym odstępie też może tak wyglądać. Sprawdź godziny ataków.`,
 						`<b>Note:</b> attacks arriving one after another within 1 s are treated as a noble train – several close nukes may look the same. Check the arrival times.`)}</small></span></td></tr>
 					<tr class="pk-klinonly"><td style="vertical-align:top">${tx(`Ataki na wioskę`, `Attacks on the village`)}</td><td id="${NS}_own">${pageIncomingsHtml()}</td></tr>
-					<tr class="pk-atakonly"><td>${tx('Szlachcice', 'Nobles')}</td><td>${tx('ilu wysłać z każdej wioski', 'how many to send from each village')}: <input type="text" id="${NS}_nobles" value="${s.nobles}" style="width:25px">
+					<tr class="pk-atakonly"><td>${tx('Szlachcice', 'Nobles')}</td><td><img src="${image_base}unit/unit_snob.webp" alt="" style="vertical-align:middle"> ${tx('ilu wysłać z każdej wioski', 'how many to send from each village')}: <input type="text" id="${NS}_nobles" value="${s.nobles}" style="width:25px">
 						${[0, 1, 3, 4, 5].map(k => `<a href="#" class="${NS}_nq" data-n="${k}" style="${k === s.nobles ? 'font-weight:bold' : ''}">[${k ? k : tx('sam off', 'nuke only')}]</a>`).join(' ')}
 						<small class="pk-hint">${tx(`(0 = sam off; 1 = off ze szlachcicem; 2 i więcej = kareta)`, `(0 = nuke only; 1 = nuke with a noble; 2 or more = noble train)`)}</small>
 						<span id="${NS}_reservebox" style="${s.nobles === 0 ? '' : 'display:none'}"><br>${tx('zostaw w wiosce wojska na eskortę dla', 'keep troops in the village as escort for')}
@@ -405,6 +405,7 @@
 					<tr><td style="vertical-align:top">${s.mode === 'klin' ? tx('Wojska w klinie', 'Troops in the snipe') : tx('Wojska w offie', 'Troops in the attack')}</td><td>
 						<div class="pk-units">${unitBoxes}</div>
 						<small>${tx('kliknij wojska, które mają iść, albo wybierz', 'click the troops to send, or choose')}:</small> ${presets}
+						<br><small class="pk-hint">${tx('Własne 1 i 2 zapamiętują zaznaczone wojska.', 'Custom 1 and 2 remember the selected troops.')}</small>
 						<input type="radio" name="${NS}_preset" value="custom" ${s.preset === 'custom' ? 'checked' : ''} style="display:none">
 						<span id="${NS}_trainhint" style="${s.nobles > 1 ? '' : 'display:none'}"><br><small class="pk-atakonly pk-hint">${tx(`Przy karecie 1. szlachcic idzie w offie, a od offa odejmowana jest eskorta pozostałych szlachciców.`, `In a noble train the 1st noble goes with the nuke, and the escort of the other nobles is taken from the nuke.`)}</small></span></td></tr>
 					<tr><td>${tx('Wioski', 'Villages')}</td><td>${tx('grupa', 'group')} <select id="${NS}_group">${groupOpts}</select>
@@ -412,13 +413,6 @@
 				</table>
 				<div id="${NS}_out" style="margin-top:6px"></div>
 			</div>`);
-		// w karecie szlachcice idą zawsze – ich liczbę ustawia pole „Kareta”
-		const syncNoble = () => {
-			const train = state.s.mode === 'atak' && state.s.nobles > 0;
-			$(`#${NS} .pk-noble`).toggleClass('pk-lock', train).attr('title', UNIT_NAME.snob + (train ? tx(' – liczbę ustawiasz w polu „Szlachcice”', ' – set the number in “Nobles”') : ''))
-				.find('input').prop('disabled', train);
-		};
-		syncNoble();
 		$(`#${NS} .pk-klinonly`).toggle(s.mode === 'klin');
 		$(`#${NS} .pk-atakonly`).toggle(s.mode === 'atak');
 		// data + godzina → „dd.mm.rrrr gg:mm:ss:mmm”; bez ręcznej daty: dzisiaj, a gdy godzina już minęła – jutro
@@ -433,6 +427,7 @@
 			state.ldate = date;
 			return `${date} ${time}`;
 		};
+		const checkedUnits = () => $(`.${NS}_unit`).filter(function () { return this.checked; }).map(function () { return this.value; }).get();
 		const readEscort = kind => {
 			const e = {};
 			$(`.${NS}_esc[data-kind=${kind}]`).each(function () { const c = num(this.value, 0); if (c > 0) { e[this.dataset.unit] = c; } });
@@ -446,12 +441,18 @@
 			escortFirst: readEscort('first'), escort: readEscort('next'),
 			minPop: num($(`#${NS}_minpop`).val(), 0), group: String($(`#${NS}_group`).val()),
 			preset: $(`input[name=${NS}_preset]:checked`).val() || 'off',
-			offUnits: $(`.${NS}_unit`).filter(function () { return this.checked; }).map(function () { return this.value; }).get()
+			offUnits: checkedUnits(), own: state.own || state.s.own
 		});
 		// zmiana ustawień: przelicz
 		$('#' + NS).on('input change', 'table:first input', function () {
 			const modeChanged = this.name === `${NS}_mode` || this.name === `${NS}_preset`;
-			if ($(this).hasClass(`${NS}_unit`)) { $(`input[name=${NS}_preset][value=custom]`).prop('checked', true); }
+			// własne 1 / 2: pierwszy wybór bierze zaznaczone teraz ikony, a każda zmiana ikon od razu się zapamiętuje
+			const chosen = $(`input[name=${NS}_preset]:checked`).val(), isOwn = chosen in state.s.own;
+			const remember = () => { state.own = Object.assign({}, state.own || state.s.own, { [chosen]: checkedUnits() }); };
+			if (this.name === `${NS}_preset` && isOwn && !state.s.own[chosen]) { remember(); }
+			if ($(this).hasClass(`${NS}_unit`)) {
+				if (isOwn) { remember(); } else { $(`input[name=${NS}_preset][value=custom]`).prop('checked', true); }
+			}
 			const next = read();
 			if (!modeChanged && JSON.stringify(next) === JSON.stringify(state.s)) { return; }   // samo wyjście z pola: nie odświeżaj, bo przepadłoby kliknięcie w atak
 			state.s = next; storageSet('ustawienia', state.s);
@@ -460,14 +461,13 @@
 			const kinds = escortKinds(state.s);
 			$(`#${NS} .${NS}_escrow`).each(function () { $(this).toggle(kinds[this.dataset.kind]); });
 			$(`#${NS} .${NS}_nq`).each(function () { $(this).css('font-weight', Number($(this).data('n')) === state.s.nobles ? 'bold' : ''); });
-			syncNoble();
 			if (modeChanged) { render(state); return; }
 			draw(state);
 		});
 		$('#' + NS).on('click', `.${NS}_escmore`, function (e) {
 			e.preventDefault();
 			const box = $(this).siblings(`.${NS}_escother`).toggle();
-			$(this).text(box.is(':visible') ? tx('[własne ▲]', '[custom ▲]') : tx('[własne ▼]', '[custom ▼]'));
+			$(this).text(box.is(':visible') ? tx('[inne jednostki ▲]', '[other units ▲]') : tx('[inne jednostki ▼]', '[other units ▼]'));
 		});
 		// szybki wybór liczby szlachciców: 3 / 4 / 5 (albo wpisz dowolną w polu)
 		$('#' + NS).on('click', `.${NS}_nq`, function (e) {
@@ -602,7 +602,7 @@
 				<div class="pk-list"><table class="vis" style="width:100%"><tr><th>${tx('Wioska', 'Village')}</th>${heads}<th>${tx('Pop. offa', 'Nuke pop.')}</th>${cmdHeads}</tr>
 				${rows.map(r => `${row(r)}${villageCell(r)}${unitCells(r.v, r.cmd.units)}<td class="num">${r.pop}</td>
 					${cmdCell(r.cmd, r.v, target, one ? tx('Atak ze szl.', 'Attack + noble') : tx(`Kareta (${s.nobles})`, `Noble train (${s.nobles})`), opened.includes(r.v.id))}</tr>`).join('')
-					|| `<tr><td colspan="${unitHeads().length + 3}"><small>${all.length ? tx('żadna wioska nie zdąży na tę godzinę', 'no village can arrive at this time') : one ? tx('żadna wioska nie ma szlachcica i wybranych wojsk', 'no village has a noble and the selected troops')
+					|| `<tr><td colspan="${unitHeads().length + 3}"><small>${all.length ? tx('żadna wioska nie zdąży na tę godzinę', 'no village can arrive at this time') : one ? tx('żadna wioska nie ma szlachcica z wybranymi wojskami', 'no village has a noble with the selected troops')
 					: tx(`żadna wioska nie ma ${s.nobles} szlachciców (1. w offie, pozostali z eskortą: ${escortText(s) || 'brak'})`, `no village has ${s.nobles} nobles (1st with the nuke, the others with escort: ${escortText(s) || 'none'})`)}</small></td></tr>`}
 				</table></div>${foot}
 				<p style="margin:2px 0 0 0"><small>${one ? '' : tx(`Link otwiera Plac z wpisanym offem i 1. szlachcicem; pozostałych szlachciców (z eskortą) dodajesz do karety na Placu.`, `The rally point opens with the nuke and the 1st noble; add the other nobles (with escort) to the train there.`)} ${tx('Godzina wysyłki liczona tempem szlachcica.', 'Sending time is based on the speed of the Nobleman.')}</small></p>`);
