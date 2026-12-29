@@ -1,5 +1,5 @@
 /*
- * Planer v2.4.2
+ * Planer v2.4.3
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -32,7 +32,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer', 'Attack Planner (Planer)');
-	const VERSION = 'v2.4.2';
+	const VERSION = 'v2.4.3';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 	const POP = { spear: 1, sword: 1, axe: 1, archer: 1, spy: 2, light: 4, marcher: 5, heavy: 6, ram: 5, catapult: 8, knight: 10, snob: 100 };
@@ -309,8 +309,8 @@
 			rows.map(r => `[*][coord]${r.v.x}|${r.v.y}[/coord][|]${fmtTime(r.off.send, true)}[|]${r.off.pop}`).join('\n') + '\n[/table]';
 	}
 	function bbKarety(rows, target, s, landing) {
-		return `${tx('Cel', 'Target')}: [coord]${target.x}|${target.y}[/coord] – ${tx(`kareta (off + ${s.nobles} szl.): wejście`, `noble train (nuke + ${s.nobles} nobles): arrival`)} ${fmtTime(landing, true)}\n` +
-			`[table][**]${tx('Wioska[||]Wysyłka karety[||]Off (pop.)[||]Szlachcice', 'Village[||]Send train at[||]Nuke (pop.)[||]Nobles')}[/**]\n` +
+		return `${tx('Cel', 'Target')}: [coord]${target.x}|${target.y}[/coord] – ${s.nobles === 1 ? tx('off z 1 szlachcicem: wejście', 'nuke with 1 noble: arrival') : tx(`kareta (off + ${s.nobles} szl.): wejście`, `noble train (nuke + ${s.nobles} nobles): arrival`)} ${fmtTime(landing, true)}\n` +
+			`[table][**]${tx('Wioska[||]Wysyłka[||]Off (pop.)[||]Szlachcice', 'Village[||]Send at[||]Nuke (pop.)[||]Nobles')}[/**]\n` +
 			rows.map(r => `[*][coord]${r.v.x}|${r.v.y}[/coord][|]${fmtTime(r.cmd.send, true)}[|]${r.pop}[|]${s.nobles}`).join('\n') + '\n[/table]';
 	}
 	// ---------- Panel ----------
@@ -379,18 +379,18 @@
 						kilka offów w małym odstępie też może tak wyglądać. Sprawdź godziny ataków.`,
 						`<b>Note:</b> attacks arriving one after another within 1 s are treated as a noble train – several close nukes may look the same. Check the arrival times.`)}</small></span></td></tr>
 					<tr class="pk-klinonly"><td style="vertical-align:top">${tx(`Ataki na wioskę`, `Attacks on the village`)}</td><td id="${NS}_own">${pageIncomingsHtml()}</td></tr>
-					<tr class="pk-atakonly"><td>${tx('Kareta', 'Noble train')}</td><td>${tx('szlachciców w karecie', 'nobles in the train')}: <input type="text" id="${NS}_nobles" value="${s.nobles}" style="width:25px">
-						${[0, 3, 4, 5].map(k => `<a href="#" class="${NS}_nq" data-n="${k}" style="${k === s.nobles ? 'font-weight:bold' : ''}">[${k ? k : tx('sam off', 'nuke only')}]</a>`).join(' ')}
-						<small class="pk-hint">${tx(`(albo wpisz ile chcesz; 0 = sam off; 1. szlachcic idzie w offie)`, `(or enter any number; 0 = nuke only; the 1st noble goes with the nuke)`)}</small>
+					<tr class="pk-atakonly"><td>${tx('Szlachcice', 'Nobles')}</td><td>${tx('ilu wysłać z każdej wioski', 'how many to send from each village')}: <input type="text" id="${NS}_nobles" value="${s.nobles}" style="width:25px">
+						${[0, 1, 3, 4, 5].map(k => `<a href="#" class="${NS}_nq" data-n="${k}" style="${k === s.nobles ? 'font-weight:bold' : ''}">[${k ? k : tx('sam off', 'nuke only')}]</a>`).join(' ')}
+						<small class="pk-hint">${tx(`(0 = sam off; 1 = off ze szlachcicem; 2 i więcej = kareta)`, `(0 = nuke only; 1 = nuke with a noble; 2 or more = noble train)`)}</small>
 						<span id="${NS}_reservebox" style="${s.nobles === 0 ? '' : 'display:none'}"><br>${tx('sam off – zostaw w wiosce eskortę na', 'nuke only – keep an escort in the village for')}
 						<input type="text" id="${NS}_reserve" value="${s.reserve}" style="width:25px"> ${tx('szlachciców', 'nobles')} <small>${tx('(0 = cały off)', '(0 = send everything)')}</small></span>
-						<br>${tx('eskorta każdego następnego szlachcica', 'escort of each further noble')}:
-						${escortInputs(s)}</td></tr>
+						<span id="${NS}_escortbox" style="${s.nobles === 1 ? 'display:none' : ''}"><br>${tx('eskorta każdego następnego szlachcica', 'escort of each further noble')}:
+						${escortInputs(s)}</span></td></tr>
 					<tr><td style="vertical-align:top">${s.mode === 'klin' ? tx('Wojska w klinie', 'Troops in the snipe') : tx('Wojska w offie', 'Troops in the attack')}</td><td>
 						<div class="pk-units">${unitBoxes}</div>
 						<small>${tx('kliknij wojska, które mają iść, albo wybierz', 'click the troops to send, or choose')}:</small> ${presets}
 						<input type="radio" name="${NS}_preset" value="custom" ${s.preset === 'custom' ? 'checked' : ''} style="display:none">
-						<span id="${NS}_trainhint" style="${s.nobles > 0 ? '' : 'display:none'}"><br><small class="pk-atakonly pk-hint">${tx(`Przy karecie 1. szlachcic idzie w offie, a od offa odejmowana jest eskorta pozostałych szlachciców.`, `In a noble train the 1st noble goes with the nuke, and the escort of the other nobles is taken from the nuke.`)}</small></span></td></tr>
+						<span id="${NS}_trainhint" style="${s.nobles > 1 ? '' : 'display:none'}"><br><small class="pk-atakonly pk-hint">${tx(`Przy karecie 1. szlachcic idzie w offie, a od offa odejmowana jest eskorta pozostałych szlachciców.`, `In a noble train the 1st noble goes with the nuke, and the escort of the other nobles is taken from the nuke.`)}</small></span></td></tr>
 					<tr><td>${tx('Wioski', 'Villages')}</td><td>${tx('grupa', 'group')} <select id="${NS}_group">${groupOpts}</select>
 						&nbsp; ${tx('off co najmniej', 'at least')} <input type="text" id="${NS}_minpop" value="${s.minPop}" style="width:50px"> ${tx('populacji', 'population')}</td></tr>
 				</table>
@@ -399,7 +399,7 @@
 		// w karecie szlachcice idą zawsze – ich liczbę ustawia pole „Kareta”
 		const syncNoble = () => {
 			const train = state.s.mode === 'atak' && state.s.nobles > 0;
-			$(`#${NS} .pk-noble`).toggleClass('pk-lock', train).attr('title', UNIT_NAME.snob + (train ? tx(' – liczbę ustawiasz w polu „Kareta”', ' – set the number in “Noble train”') : ''))
+			$(`#${NS} .pk-noble`).toggleClass('pk-lock', train).attr('title', UNIT_NAME.snob + (train ? tx(' – liczbę ustawiasz w polu „Szlachcice”', ' – set the number in “Nobles”') : ''))
 				.find('input').prop('disabled', train);
 		};
 		syncNoble();
@@ -435,7 +435,9 @@
 			if (!modeChanged && JSON.stringify(next) === JSON.stringify(state.s)) { return; }   // samo wyjście z pola: nie odświeżaj, bo przepadłoby kliknięcie w atak
 			state.s = next; storageSet('ustawienia', state.s);
 			$(`#${NS}_reservebox`).toggle(state.s.nobles === 0);
-			$(`#${NS}_trainhint`).toggle(state.s.nobles > 0);
+			$(`#${NS}_trainhint`).toggle(state.s.nobles > 1);
+			$(`#${NS}_escortbox`).toggle(state.s.nobles !== 1);
+			$(`#${NS} .${NS}_nq`).each(function () { $(this).css('font-weight', Number($(this).data('n')) === state.s.nobles ? 'bold' : ''); });
 			syncNoble();
 			if (modeChanged) { render(state); return; }
 			draw(state);
@@ -571,19 +573,23 @@
 			return;
 		}
 
-		{   // atak z karetą
+		{   // off z jednym szlachcicem albo kareta
+			const one = s.nobles === 1;
 			const all = planKarety(villages, target, s, speeds, landing);
 			const inTime = () => all.filter(r => r.cmd.send > nowMs());
 			const rows = inTime();
 			state.bb = () => bbKarety(inTime(), target, s, landing);
-			out.html(`<p style="margin:0 0 4px 0">${tx('Kareta – off', 'Noble train – nuke')} + <b>${s.nobles}</b> ${tx('szlachciców z jednej wioski, wejście', 'nobles from one village, arrival')} <b>${fmtTime(landing, true)}</b>.
-				${tx(`Wiosek z ${s.nobles} szlachcicami i eskortą, które zdążą`, `Villages with ${s.nobles} nobles and escort that can arrive in time`)}: <b class="pk-count">${rows.length}</b>. ${bbLink}${lateInfo(all.map(r => r.cmd.send), rows.length, landing, false)}</p>
+			out.html(`<p style="margin:0 0 4px 0">${one ? tx('Off z 1 szlachcicem, wejście', 'Nuke with 1 noble, arrival')
+				: tx(`Kareta – off + <b>${s.nobles}</b> szl. z jednej wioski, wejście`, `Noble train – nuke + <b>${s.nobles}</b> nobles from one village, arrival`)} <b>${fmtTime(landing, true)}</b>.
+				${one ? tx('Wiosek ze szlachcicem, które zdążą', 'Villages with a noble that can arrive in time')
+				: tx(`Wiosek z ${s.nobles} szlachcicami i eskortą, które zdążą`, `Villages with ${s.nobles} nobles and escort that can arrive in time`)}: <b class="pk-count">${rows.length}</b>. ${bbLink}${lateInfo(all.map(r => r.cmd.send), rows.length, landing, false)}</p>
 				<div class="pk-list"><table class="vis" style="width:100%"><tr><th>${tx('Wioska', 'Village')}</th>${heads}<th>${tx('Pop. offa', 'Nuke pop.')}</th>${cmdHeads}</tr>
 				${rows.map(r => `${row(r)}${villageCell(r)}${unitCells(r.v, r.cmd.units)}<td class="num">${r.pop}</td>
-					${cmdCell(r.cmd, r.v, target, tx(`Kareta (${s.nobles})`, `Noble train (${s.nobles})`), opened.includes(r.v.id))}</tr>`).join('')
-					|| `<tr><td colspan="${unitHeads().length + 3}"><small>${all.length ? tx('żadna wioska nie zdąży na tę godzinę', 'no village can arrive at this time') : tx(`żadna wioska nie ma ${s.nobles} szlachciców (1. w offie, pozostali z eskortą: ${escortText(s) || 'brak'})`, `no village has ${s.nobles} nobles (1st with the nuke, the others with escort: ${escortText(s) || 'none'})`)}</small></td></tr>`}
+					${cmdCell(r.cmd, r.v, target, one ? tx('Atak ze szl.', 'Attack + noble') : tx(`Kareta (${s.nobles})`, `Noble train (${s.nobles})`), opened.includes(r.v.id))}</tr>`).join('')
+					|| `<tr><td colspan="${unitHeads().length + 3}"><small>${all.length ? tx('żadna wioska nie zdąży na tę godzinę', 'no village can arrive at this time') : one ? tx('żadna wioska nie ma szlachcica i wybranych wojsk', 'no village has a noble and the selected troops')
+					: tx(`żadna wioska nie ma ${s.nobles} szlachciców (1. w offie, pozostali z eskortą: ${escortText(s) || 'brak'})`, `no village has ${s.nobles} nobles (1st with the nuke, the others with escort: ${escortText(s) || 'none'})`)}</small></td></tr>`}
 				</table></div>${foot}
-				<p style="margin:2px 0 0 0"><small>${tx(`Link otwiera Plac z wpisanym offem i 1. szlachcicem; pozostałych szlachciców (z eskortą) dodajesz do karety na Placu. Godzina wysyłki liczona tempem szlachcica.`, `The rally point opens with the nuke and the 1st noble; add the other nobles (with escort) to the train there. Sending time is based on the speed of the nobleman.`)}</small></p>`);
+				<p style="margin:2px 0 0 0"><small>${one ? '' : tx(`Link otwiera Plac z wpisanym offem i 1. szlachcicem; pozostałych szlachciców (z eskortą) dodajesz do karety na Placu.`, `The rally point opens with the nuke and the 1st noble; add the other nobles (with escort) to the train there.`)} ${tx('Godzina wysyłki liczona tempem szlachcica.', 'Sending time is based on the speed of the Nobleman.')}</small></p>`);
 			tick();
 			return;
 		}
