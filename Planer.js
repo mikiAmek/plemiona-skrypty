@@ -1,5 +1,5 @@
 /*
- * Planer v2.5.2
+ * Planer v2.5.3
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -32,7 +32,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer', 'Attack Planner (Planer)');
-	const VERSION = 'v2.5.2';
+	const VERSION = 'v2.5.3';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 	const TROOPS = UNITS.filter(n => n !== 'snob');   // szlachciców ustawia osobne pole z liczbą
@@ -576,7 +576,8 @@
 	}
 
 	function draw(state) {
-		const { s, target, speeds, villages } = state;
+		const { s, target, speeds } = state;
+		const villages = state.villages.filter(v => v.x !== target.x || v.y !== target.y);   // z wioski celu nie da się wysłać do niej samej
 		const out = $(`#${NS}_out`);
 		const landing = parseLanding(s.landing);
 		if (!s.landing) { out.html(`<p>${s.mode === 'klin' ? tx('Wpisz godzinę ataku przychodzącego.', 'Enter the time of the incoming attack.') : tx('Wpisz godzinę wejścia offa.', 'Enter the arrival time.')}</p>`); return; }
