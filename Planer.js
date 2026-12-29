@@ -1,5 +1,5 @@
 /*
- * Planer v2.5.1
+ * Planer v2.5.2
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -32,7 +32,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer', 'Attack Planner (Planer)');
-	const VERSION = 'v2.5.1';
+	const VERSION = 'v2.5.2';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 	const TROOPS = UNITS.filter(n => n !== 'snob');   // szlachciców ustawia osobne pole z liczbą
@@ -414,7 +414,9 @@
 						${[0, 1, 2, 3, 4, 5].map(k => `<a href="#" class="${NS}_nq" data-n="${k}" style="${k === s.nobles ? 'font-weight:bold' : ''}">[${k ? k : tx('sam off', 'nuke only')}]</a>`).join(' ')}
 						<small class="pk-hint">${tx(`(0 = sam off; 1 = off ze szlachcicem; 2 i więcej = kareta)`, `(0 = nuke only; 1 = nuke with a noble; 2 or more = noble train)`)}</small>
 						<span id="${NS}_reservebox" style="${s.nobles === 0 ? '' : 'display:none'}"><br>${tx('zostaw w wiosce wojska na eskortę dla', 'keep troops in the village as escort for')}
-						<input type="text" id="${NS}_reserve" value="${s.reserve}" style="width:25px"> ${tx('szlachciców', 'nobles')} <small>${tx('(0 = wyślij wszystko)', '(0 = send everything)')}</small></span>
+						<input type="text" id="${NS}_reserve" value="${s.reserve}" style="width:25px"> ${tx('szlachciców', 'nobles')}
+						${[0, 1, 2, 3, 4, 5].map(k => `<a href="#" class="${NS}_rq" data-n="${k}" style="${k === s.reserve ? 'font-weight:bold' : ''}">[${k}]</a>`).join(' ')}
+						<small>${tx('(0 = wyślij wszystko)', '(0 = send everything)')}</small></span>
 						${escortInputs(s, 'first')}${escortInputs(s, 'next')}</td></tr>
 					<tr><td style="vertical-align:top">${s.mode === 'klin' ? tx('Wojska w klinie', 'Troops in the snipe') : tx('Wojska w offie', 'Troops in the attack')}</td><td>
 						<div class="pk-units">${unitBoxes}</div>
@@ -475,7 +477,8 @@
 			$(`#${NS}_trainhint`).toggle(state.s.nobles > 1);
 			const kinds = escortKinds(state.s);
 			$(`#${NS} .${NS}_escrow`).each(function () { $(this).toggle(kinds[this.dataset.kind]); });
-			$(`#${NS} .${NS}_nq`).each(function () { $(this).css('font-weight', Number($(this).data('n')) === state.s.nobles ? 'bold' : ''); });
+			[['nq', state.s.nobles], ['rq', state.s.reserve]].forEach(([cls, value]) =>
+				$(`#${NS} .${NS}_${cls}`).each(function () { $(this).css('font-weight', Number($(this).data('n')) === value ? 'bold' : ''); }));
 			if (modeChanged) { render(state); return; }
 			draw(state);
 		});
@@ -489,6 +492,10 @@
 			e.preventDefault();
 			$(`#${NS}_nobles`).val($(this).data('n')).trigger('input');
 			$(`#${NS} .${NS}_nq`).css('font-weight', '').filter(this).css('font-weight', 'bold');
+		});
+		$('#' + NS).on('click', `.${NS}_rq`, function (e) {
+			e.preventDefault();
+			$(`#${NS}_reserve`).val($(this).data('n')).trigger('input');
 		});
 		// wklejenie ataków wpisuje godzinę (także gdy wcześniej wpisano ją ręcznie – wklejka to świadomy wybór)
 		const fillFromIncomings = () => {
