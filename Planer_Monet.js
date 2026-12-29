@@ -1,5 +1,5 @@
 /*
- * Planer Monet v1.8.0
+ * Planer Monet v1.8.1
  * Autor: Mavionis
  *
  * Przegląd > Budynki: uruchom skrypt. (Na innym ekranie przenosi do Przeglądu > Budynki ze wszystkimi wioskami.)
@@ -20,7 +20,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer Monet', 'Coin Planner (Planer Monet)');
-	const VERSION = 'v1.8.0';
+	const VERSION = 'v1.8.1';
 	const NS = 'PlanerMonet';
 	const PALACE_REQ = { main: 20, smith: 20, market: 10 };
 	const REQ_NAMES = tx({ main: 'Ratusz', smith: 'Kuźnia', market: 'Rynek' }, { main: 'Headquarters', smith: 'Smithy', market: 'Market' });
@@ -215,13 +215,26 @@
 		return chosen;
 	}
 
+	// Najlepsze miejsca na nowy Pałac: najpierw te, dzięki którym najmniej wiosek zostaje za daleko (outside), potem najkrótsze trasy
+	function newPalacePlaces(outside, active, palaces, far) {
+		const everyone = active.concat(outside);
+		return everyone.filter(v => !v.palace && !palaces.includes(v)).map(c => {
+			const still = outside.filter(v => v !== c && dist(v, c) > far + 1e-9);
+			const after = assign(everyone.filter(v => !still.includes(v)), palaces.concat(c));
+			const missing = Object.keys(PALACE_REQ).filter(k => c[k] < PALACE_REQ[k]).map(k => `${REQ_NAMES[k]} ${c[k]}/${PALACE_REQ[k]}`);
+			return { c, after, left: still.length, takes: after.groups.find(x => x.palace.id === c.id).senders.length, missing };
+		}).filter(x => x.takes > 0 || !palaces.length).sort((a, b) => a.left - b.left || a.after.avg - b.after.avg || b.takes - a.takes).slice(0, 5);
+	}
+
 	// previous: id Pałaców z ostatniego planu; zostają, jeśli nowy plan nie jest wyraźnie lepszy – przenoszenie flag kosztuje czas
 	function analyse(villages, settings, previous = []) {
 		const s = Object.assign({}, settings, { far: settings.far + 0.01 });   // zapas na zaokrąglenie pola do dwóch miejsc
 		const skip = nameMatcher(s.skip);
 		const isPalace = v => v.palace || (s.useQueued && v.queuedPalace);
 		const allPalaces = villages.filter(v => isPalace(v) && !skip(v));
-		if (!allPalaces.length) { throw tx('Nie ma żadnej wioski z Pałacem.', 'There is no village with an Academy.'); }
+		if (!allPalaces.length) {   // bez Pałacu nie ma planu, ale jest rada, gdzie zbudować pierwszy
+			return { none: true, palaces: [], ranking: [], candidates: newPalacePlaces(villages.filter(v => !skip(v)), [], [], s.far) };
+		}
 		// wioski dalej niż s.far pól od każdego Pałacu nie biorą udziału (np. osobna wyspa)
 		let tooFar = villages.filter(v => !skip(v) && !isPalace(v) && Math.min(...allPalaces.map(p => dist(v, p))) > s.far);
 		let active = villages.filter(v => !skip(v) && !tooFar.includes(v));
@@ -250,14 +263,9 @@
 		const now = assign(active, palaces);
 		const ranking = now.groups.map(g => Object.assign(g, { store: groupStorage(g), far: g.senders.reduce((m, x) => Math.max(m, x.d), 0) }))
 			.sort((a, b) => b.store - a.store || b.senders.length - a.senders.length || a.palace.id - b.palace.id);
-		// gdzie nowy Pałac: ma sens, gdy brakuje Pałaców – jakaś wioska ma za daleko albo wszystkie Pałace już biją.
-		// Najpierw miejsca, dzięki którym najmniej wiosek zostaje za daleko, potem najkrótsze trasy.
-		const candidates = resting.length && !tooFar.length ? [] : active.concat(tooFar).filter(v => !isPalace(v)).map(c => {
-			const still = tooFar.filter(v => v !== c && dist(v, c) > s.far + 1e-9);
-			const after = assign(active.concat(tooFar).filter(v => !still.includes(v)), palaces.concat(c));
-			const missing = Object.keys(PALACE_REQ).filter(k => c[k] < PALACE_REQ[k]).map(k => `${REQ_NAMES[k]} ${c[k]}/${PALACE_REQ[k]}`);
-			return { c, after, left: still.length, takes: after.groups.find(x => x.palace.id === c.id).senders.length, missing };
-		}).filter(x => x.takes > 0).sort((a, b) => a.left - b.left || a.after.avg - b.after.avg || b.takes - a.takes).slice(0, 5);
+		// gdzie nowy Pałac: gdy są wolne Pałace i nic nie jest za daleko, tylko miejsca o ponad 5% lepsze niż każdy wolny Pałac
+		const bestResting = resting.length && !tooFar.length ? Math.min(...resting.map(p => assign(active, palaces.concat(p)).avg)) : Infinity;
+		const candidates = newPalacePlaces(tooFar, active, palaces, s.far).filter(x => x.after.avg < bestResting * 0.95);
 		return { active, skipped: villages.filter(skip).length, tooFar, limited, palaces, resting, now, ranking, candidates };
 	}
 
@@ -293,7 +301,7 @@
 			storageSet('ustawienia', cur);
 			try { 
 				plan = analyse(villages, cur, [].concat(storageGet('plan') || []));
-				storageSet('plan', plan.palaces.map(p => p.id));
+				if (!plan.none) { storageSet('plan', plan.palaces.map(p => p.id)); }
 				$(`#${NS}_out`).html(results(plan, cur));
 			}
 			catch (ex) { $(`#${NS}_out`).html(`<p style="color:#b00"><b>${esc(typeof ex === 'string' ? ex : tx('Błąd obliczeń.', 'Calculation error.'))}</b></p>`); if (typeof ex !== 'string') { console.error(NAME, ex); } }
@@ -339,7 +347,6 @@
 	const byDistance = g => g.senders.slice().sort((p, q) => p.d - q.d);
 
 	function results(a, s) {
-		const L = a.now.longest;
 		const copyLink = (list, text) => `<a href="#" class="${NS}_copy" data-coords="${list.map(v => `${v.x}|${v.y}`).join(' ')}">[${text}]</a>`;
 		const coordsWord = tx('współrzędne', 'coordinates');
 		const tag = v => esc(v.name) + (v.queuedPalace && !v.palace ? ` <small>${tx('(w budowie)', '(under construction)')}</small>` : '');
@@ -352,9 +359,15 @@
 				<td class="num">${n ? withTime(g.far) : '–'}</td>
 				<td>${n >= s.bonusMin ? `<b style="color:#060">${tx('TAK', 'YES')}</b>` : `<small>${tx('nie', 'no')}</small>`}</td></tr>`;
 		}).join('');
-		const cand = a.candidates.map(x => `<tr>
-			<td><b>${esc(x.c.name)}</b> <small>${x.c.x}|${x.c.y}</small></td><td class="num">${x.takes}</td><td class="num">${withTime(x.after.avg)}</td>
-			<td>${x.missing.length ? `<span style="color:#b00">${x.missing.join(', ')}</span>` : `<span style="color:#060">${tx('spełnia', 'met')}</span>`}</td></tr>`).join('');
+		const places = `<table class="vis" style="margin-top:4px">
+			<tr><th>${tx('Wioska', 'Village')}</th><th>${tx('Wyśle tu wiosek', 'Villages sending here')}</th><th>${tx('Średnia trasa', 'Average route')}</th><th>${tx('Wymagania', 'Requirements')}</th></tr>
+			${a.candidates.map(x => `<tr><td><b>${esc(x.c.name)}</b> <small>${x.c.x}|${x.c.y}</small></td><td class="num">${x.takes}</td><td class="num">${withTime(x.after.avg)}</td>
+				<td>${x.missing.length ? `<span style="color:#b00">${x.missing.join(', ')}</span>` : `<span style="color:#060">${tx('spełnia', 'met')}</span>`}</td></tr>`).join('')}</table>`;
+		const placesTitle = tx('Gdzie zbudować nowy Pałac', 'Where to build a new Academy');
+		if (a.none) {
+			return `<p style="margin:8px 0 4px 0">${tx('Nie masz jeszcze Pałacu.', 'You have no Academy yet.')}</p>${a.candidates.length ? `<b>${placesTitle}</b>${places}` : ''}`;
+		}
+		const L = a.now.longest;
 		return `
 			<p style="margin:8px 0 4px 0">${tx('Bij monety w', 'Mint coins in')} <b>${a.palaces.length}</b> ${tx(a.palaces.length === 1 ? 'Pałacu' : 'Pałacach', palacesWord(a.palaces.length))}${a.resting.length ? `, ${tx('pozostałe Pałace tylko wysyłają surowce', 'the other Academies only send resources')}` : ''}.
 				${L ? `${tx('Trasa', 'Route')}: ${tx('średnio', 'average')} <b>${withFields(a.now.avg)}</b>, ${tx('najdłużej', 'longest')} <b>${withFields(L.d)}</b> <small>(${esc(L.v.name)} → ${esc(L.p.name)})</small>.` : ''}
@@ -367,8 +380,7 @@
 				${rank}
 			</table></div>
 			<p style="margin:4px 0 8px 0"><small>${FLAG_NOTE}</small></p>
-			${cand ? `<details><summary style="cursor:pointer"><b>${tx('Gdzie zbudować nowy Pałac', 'Where to build a new Academy')}</b></summary><table class="vis" style="margin-top:4px">
-				<tr><th>${tx('Wioska', 'Village')}</th><th>${tx('Wyśle tu wiosek', 'Villages sending here')}</th><th>${tx('Średnia trasa', 'Average route')}</th><th>${tx('Wymagania', 'Requirements')}</th></tr>${cand}</table></details>` : ''}`;
+			${a.candidates.length ? `<details><summary style="cursor:pointer"><b>${placesTitle}</b></summary>${places}</details>` : ''}`;
 	}
 
 	// ---------- Start ----------
