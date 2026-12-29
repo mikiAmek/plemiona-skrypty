@@ -1,5 +1,5 @@
 /*
- * Planer v2.7.1
+ * Planer v2.9.1
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -31,7 +31,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer', 'Attack Planner (Planer)');
-	const VERSION = 'v2.7.1';
+	const VERSION = 'v2.9.1';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 	const TROOPS = UNITS.filter(n => n !== 'snob');   // szlachciców ustawia osobne pole z liczbą
@@ -75,16 +75,37 @@
 	const noZeroMs = text => String(text).replace(/:000$/, '');   // „20:00:00:000” → „20:00:00”; inne milisekundy zostają
 	const fmtFull = ms => noZeroMs(fmtTime(ms, true));
 	const fmtShort = ms => fmtFull(ms).replace(/\.\d{4} /, ' ');
-	// „27.11.2026 20:15:30:250” (czas serwera) → ms; milisekundy opcjonalne
+	// „27.11.2026 20:15:30:250” (czas serwera) → ms; sekundy i milisekundy opcjonalne; nieistniejąca data albo godzina → null
 	function parseLanding(text) {
-		const m = String(text).trim().match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})(?:[:.,](\d{1,3}))?$/);
+		const m = String(text).trim().match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2})(?:[:.,](\d{1,3}))?)?$/);
 		if (!m) { return null; }
-		const ms = m[7] ? Number(m[7].padEnd(3, '0')) : 0;
-		return Date.UTC(+m[3], +m[2] - 1, +m[1], +m[4], +m[5], +m[6], ms) - utcDiff();
+		const [day, month, year, hour, minute, sec] = m.slice(1, 7).map(x => Number(x || 0));
+		if (hour > 23 || minute > 59 || sec > 59 || new Date(Date.UTC(year, month - 1, day)).getUTCDate() !== day || month < 1 || month > 12) { return null; }
+		return Date.UTC(year, month - 1, day, hour, minute, sec, m[7] ? Number(m[7].padEnd(3, '0')) : 0) - utcDiff();
 	}
 	// „27.11.2026 20:15:30:250” ↔ ['27.11.2026', '20:15:30:250']
 	const splitLanding = text => { const m = String(text || '').trim().match(/^(\S+)\s+(\S+)$/); return m ? [m[1], m[2]] : ['', String(text || '').trim()]; };
 	const todayStr = (plusDays = 0) => fmtTime(nowMs() + plusDays * 86400000, true).slice(0, 10);
+
+	// Wpisywanie skrótem: „2015” albo „20.15” → 20:15:00, „201530” → 20:15:30, „3012” albo „30.12” → 30.12 najbliższego roku.
+	// done = gracz wyszedł z okienka; w trakcie pisania zmieniamy tylko to, co jest już jednoznaczne
+	function fullTime(raw, done) {
+		let text = String(raw).trim();
+		if (/^\d{1,6}$/.test(text) && (done || text.length === 4 || text.length === 6)) {
+			if (text.length % 2) { text = '0' + text; }
+			text = text.padEnd(6, '0').match(/../g).join(':');
+		}
+		const m = text.match(/^(\d{1,2})[:., ](\d{2})(?:[:., ](\d{2})(?:[:., ](\d{1,3}))?)?$/);
+		return m ? `${pad(m[1])}:${m[2]}:${m[3] || '00'}${m[4] ? ':' + m[4].padEnd(3, '0') : ''}` : text;
+	}
+	function fullDate(raw) {
+		const text = String(raw).trim().replace(/^(\d{2})(\d{2})(\d{2}|\d{4})?$/, (all, d, m, y) => `${d}.${m}.${y || ''}`);
+		const m = text.match(/^(\d{1,2})[./ -](\d{1,2})(?:[./ -](\d{4}|\d{2})?)?$/);
+		if (!m) { return text; }
+		const year = Number(todayStr().slice(6)), date = y => `${pad(m[1])}.${pad(m[2])}.${y}`;
+		if (m[3]) { return date(m[3].length === 2 ? '20' + m[3] : m[3]); }
+		return date(parseLanding(`${date(year)} 23:59:59`) < nowMs() ? year + 1 : year);
+	}
 
 	// ---------- Czas z ataków (kareta) ----------
 	// wiersz: „… (416|471) K44 … Czas przybycia: 19.11.26 10:22:55:237 …” – zwykły tekst albo z linkami [..](..)
@@ -217,8 +238,13 @@
 		if (s.mode === mode) { return s; }
 		const byMode = Object.assign({}, s.byMode, { [s.mode]: { preset: s.preset, offUnits: s.offUnits, landing: s.landing } });
 		const t = byMode[mode] || { preset: mode === 'klin' ? 'deff' : 'off', offUnits: s.offUnits, landing: '' };
-		const landing = mode === 'klin' && s.klinFor !== targetId ? '' : t.landing || '';
-		return Object.assign({}, s, { mode, byMode, preset: t.preset, offUnits: t.offUnits, landing });
+		return freshLanding(Object.assign({}, s, { mode, byMode, preset: t.preset, offUnits: t.offUnits, landing: t.landing || '' }), targetId);
+	}
+	// zapamiętana godzina: w Klinie tylko dla tej samej wioski i gdy jeszcze nie minęła; w Ataku miniona → ta sama godzina dziś albo jutro
+	function freshLanding(s, targetId) {
+		const [, time] = splitLanding(s.landing), past = !(parseLanding(s.landing) > nowMs());
+		if (s.mode === 'klin') { return past || s.klinFor !== targetId ? Object.assign({}, s, { landing: '' }) : s; }
+		return time && past ? Object.assign({}, s, { landing: `${autoDate(time)} ${time}` }) : s;
 	}
 	// data, gdy gracz jej nie wpisał: dzisiaj, a jeśli godzina już minęła – jutro
 	function autoDate(time) {
@@ -283,12 +309,12 @@
 		const villages = [];
 		table.find('tbody').each(function () {
 			const qe = $(this).find('.quickedit-vn').first();
-			const m = qe.find('.quickedit-label').text().match(/\((\d{1,3})\|(\d{1,3})\)\s*K\d+\s*$/);
+			const m = qe.find('.quickedit-label').text().match(/\((\d{1,3})\|(\d{1,3})\)\s*([A-Z]\d+)\s*$/);
 			if (!qe.length || !m) { return; }
 			const units = {};
 			$(this).find('tr').first().find('td.unit-item').each(function (i) { if (cols[i]) { units[cols[i]] = parseInt($(this).text(), 10) || 0; } });
 			const label = qe.find('.quickedit-label');
-			villages.push({ id: Number(qe.data('id')), name: String(label.attr('data-text') || '').trim(), x: +m[1], y: +m[2], units });
+			villages.push({ id: Number(qe.data('id')), name: String(label.attr('data-text') || '').trim(), x: +m[1], y: +m[2], continent: m[3], units });
 		});
 		const groups = doc.find('.group-menu-item').map(function () {
 			return { id: String($(this).data('group-id')), name: $(this).text().replace(/[[\]<>]/g, '').trim() };
@@ -450,8 +476,10 @@
 						<label title="${tx('wszystkie wioski wchodzą o tej samej godzinie', 'all villages arrive at the same time')}"><input type="radio" name="${NS}_mode" value="atak" ${s.mode === 'atak' ? 'checked' : ''}> <b>${tx('Atak', 'Attack')}</b></label>
 						<label title="${tx('wsparcie między szlachciców wroga', 'support between the enemy nobles')}"><input type="radio" name="${NS}_mode" value="klin" ${s.mode === 'klin' ? 'checked' : ''}> <b>${tx('Klin', 'Snipe')}</b></label></td></tr>
 					<tr><td style="vertical-align:top">${s.mode === 'klin' ? tx('Atak wroga', 'Enemy attack') : tx('Wejście', 'Arrival')}</td><td>
-						<input type="text" id="${NS}_ldate" value="${esc(state.ldate || todayStr())}" placeholder="${tx('dd.mm.rrrr', 'dd.mm.yyyy')}" style="width:80px" title="${tx('data (czas serwera)', 'date (server time)')}">
-						<input type="text" id="${NS}_ltime" value="${esc(noZeroMs(splitLanding(s.landing)[1]))}" placeholder="${tx('gg:mm:ss', 'hh:mm:ss')}" style="width:80px" title="${tx('godzina gg:mm:ss (czas serwera)', 'time hh:mm:ss (server time)')}">
+						<input type="text" id="${NS}_ldate" value="${esc(state.ldate || todayStr())}" placeholder="${tx('dd.mm.rrrr', 'dd.mm.yyyy')}" inputmode="decimal" style="width:80px" title="${tx('data (czas serwera), np. 30.12', 'date (server time), e.g. 30.12')}">
+						${[[0, tx('dziś', 'today')], [1, tx('jutro', 'tomorrow')]].map(([k, name]) => `<a href="#" class="${NS}_day" data-n="${k}">[${name}]</a>`).join(' ')}
+						<input type="text" id="${NS}_ltime" value="${esc(noZeroMs(splitLanding(s.landing)[1]))}" placeholder="${tx('gg:mm:ss', 'hh:mm:ss')}" inputmode="decimal" style="width:80px" title="${tx('godzina (czas serwera), np. 201530 albo 20:15:30', 'time (server time), e.g. 201530 or 20:15:30')}">
+						<small>${tx('wystarczą cyfry: 2015 = 20:15', 'digits are enough: 2015 = 20:15')}</small>
 						<span class="pk-klinonly"><small id="${NS}_fetchinfo">${infoHtml(state.info)}</small>
 						<div id="${NS}_own">${incomings}</div>
 						<a href="#" id="${NS}_pastelink" style="${incomings ? '' : 'display:none'}">[${tx('wklej ataki', 'paste attacks')}]</a>
@@ -472,13 +500,13 @@
 			</div>`);
 		$(`#${NS} .pk-klinonly`).toggle(s.mode === 'klin');
 		$(`#${NS} .pk-atakonly`).toggle(s.mode === 'atak');
-		const dateBox = $(`#${NS}_ldate`);
+		const dateBox = $(`#${NS}_ldate`), timeBox = $(`#${NS}_ltime`);
 		const readLanding = () => {
-			const time = String($(`#${NS}_ltime`).val()).trim();
+			const time = fullTime(timeBox.val(), document.activeElement !== timeBox[0]);
 			if (!time) { return ''; }
-			const typed = String(dateBox.val()).trim();
+			const typed = fullDate(dateBox.val());
 			const date = state.dateManual && typed ? typed : autoDate(time);
-			if (date !== typed && document.activeElement !== dateBox[0]) { dateBox.val(date); }
+			if (date !== String(dateBox.val()).trim() && document.activeElement !== dateBox[0]) { dateBox.val(date); }
 			state.ldate = date;
 			return `${date} ${time}`;
 		};
@@ -503,6 +531,9 @@
 		// zmiana ustawień: przelicz
 		$('#' + NS).on('input change', 'table:first input', function () {
 			if (this === dateBox[0]) { state.dateManual = String(this.value).trim() !== ''; }
+			// data i godzina wklejone razem do jednego okienka
+			const both = (this === dateBox[0] || this === timeBox[0]) && String(this.value).trim().match(/^(\d{1,2}\.\d{1,2}\.\d{2,4}),?\s+(\d{1,2}:\d{2}\S*)$/);
+			if (both) { dateBox.val(fullDate(both[1])); timeBox.val(fullTime(both[2], true)); state.dateManual = true; }
 			const modeChanged = this.name === `${NS}_mode` || this.name === `${NS}_preset`;
 			// własne 1 / 2: pierwszy wybór bierze zaznaczone teraz ikony, a każda zmiana ikon od razu się zapamiętuje
 			const chosen = $(`input[name=${NS}_preset]:checked`).val(), isOwn = chosen in state.s.own;
@@ -526,6 +557,21 @@
 				$(`#${NS} .${NS}_${cls}`).each(function () { $(this).css('font-weight', Number($(this).data('n')) === value ? 'bold' : ''); }));
 			if (modeChanged) { render(state); return; }
 			draw(state);
+		});
+		// po wyjściu z okienka pokaż pełną datę i godzinę
+		$('#' + NS).on('focusout', `#${NS}_ltime, #${NS}_ldate`, () => setTimeout(() => {
+			if (document.activeElement !== timeBox[0]) { timeBox.val(fullTime(timeBox.val(), true)); }
+			if (document.activeElement !== dateBox[0]) { dateBox.val(fullDate(dateBox.val())); }
+			timeBox.trigger('change');
+		}));
+		$('#' + NS).on('click', `.${NS}_day`, function (e) {
+			e.preventDefault();
+			dateBox.val(todayStr(Number($(this).data('n')))).trigger('input');
+		});
+		// po wyjściu z okienka pokaż liczbę, dla której naprawdę liczona jest lista (puste, litery, za dużo)
+		$('#' + NS).on('focusout', `#${NS}_nobles, #${NS}_reserve, #${NS}_minpop, .${NS}_esc`, function () {
+			const used = { [`${NS}_nobles`]: state.s.nobles, [`${NS}_reserve`]: state.s.reserve, [`${NS}_minpop`]: state.s.minPop };
+			this.value = this.id in used ? used[this.id] : state.s[ESCORTS[this.dataset.kind]][this.dataset.unit] || 0;
 		});
 		$('#' + NS).on('click', `.${NS}_escmore`, function (e) {
 			e.preventDefault();
@@ -572,9 +618,19 @@
 		});
 		$('#' + NS).on('change', `#${NS}_group`, async () => {
 			state.s = read(); storageSet('ustawienia', state.s);
-			$(`#${NS}_out`).html(`<p>${tx('Wczytuję wojska z grupy…', 'Loading troops of the group…')}</p>`);
-			try { Object.assign(state, await loadVillages(state.s.group)); draw(state); }
-			catch (ex) { $(`#${NS}_out`).html(`<p style="color:#b00"><b>${esc(typeof ex === 'string' ? ex : tx('nie udało się wczytać wojsk.', 'could not load the troops.'))}</b></p>`); }
+			// liczy się tylko ostatnio wybrana grupa; dopóki się nie wczyta, zamiast listy jest komunikat
+			const group = state.s.group, failed = tx('nie udało się wczytać wojsk.', 'could not load the troops.');
+			state.message = `<p>${tx('Wczytuję wojska z grupy…', 'Loading troops of the group…')}</p>`;
+			draw(state);
+			try {
+				const data = await loadVillages(group);
+				if (group !== state.s.group) { return; }
+				Object.assign(state, data, { message: '' });
+			} catch (ex) {
+				if (group !== state.s.group) { return; }
+				state.message = `<p style="color:#b00"><b>${esc(typeof ex === 'string' ? ex : failed)}</b></p>`;
+			}
+			draw(state);
 		});
 		$('#' + NS).on('click', `#${NS}_bb`, function (e) {
 			e.preventDefault();
@@ -609,7 +665,7 @@
 		$(`#${NS} .pk-cmd[data-id="${id}"]`).addClass('pk-done').closest('tr').addClass('pk-donerow');
 		tick();
 	}
-	const villageCell = r => `<td class="pk-name" title="${fields(r.dist)}"><b>${esc(r.v.name)}</b> (${r.v.x}|${r.v.y}) K${Math.floor(r.v.y / 100)}${Math.floor(r.v.x / 100)}</td>`;
+	const villageCell = r => `<td class="pk-name" title="${fields(r.dist)}"><b>${esc(r.v.name)}</b> (${r.v.x}|${r.v.y}) ${r.v.continent}</td>`;
 	const cmdCell = (c, v, target, label, done) => `<td class="pk-time">${fmtShort(c.send)}</td><td class="pk-time"><span class="pk-cd"></span></td>
 		<td class="pk-cmd${done ? ' pk-done' : ''}" data-send="${c.send}" data-id="${v.id}"><a class="${NS}_go" data-id="${v.id}" href="${placeLink(v, target, c.units)}"><b>${label}</b></a> <span class="pk-tick" title="${tx('kliknięte – sprawdź, czy wysłane', 'clicked – check that it was sent')}">✓</span></td>`;
 
@@ -624,6 +680,8 @@
 		const { s, target, speeds } = state;
 		const villages = state.villages.filter(v => v.x !== target.x || v.y !== target.y);   // z wioski celu nie da się wysłać do niej samej
 		const out = $(`#${NS}_out`);
+		$(`#${NS} .${NS}_day`).each(function () { $(this).css('font-weight', fullDate($(`#${NS}_ldate`).val()) === todayStr(Number($(this).data('n'))) ? 'bold' : ''); });
+		if (state.message) { out.html(state.message); return; }
 		const landing = parseLanding(s.landing);
 		if (!s.landing) { out.html(`<p>${s.mode === 'klin' && $(`#${NS}_own`).text() ? tx('Wybierz atak albo wpisz godzinę.', 'Pick an attack or enter the time.') : tx('Wpisz godzinę.', 'Enter the time.')}</p>`); return; }
 		if (landing === null) { out.html(`<p style="color:#b00"><b>${tx('Wpisz datę i godzinę, np. 27.11.2026 20:15:30', 'Enter date and time, e.g. 27.11.2026 20:15:30')}</b></p>`); return; }
@@ -650,7 +708,7 @@
 		const none = all.length ? tx('Żadna wioska nie zdąży.', 'No village can arrive in time.')
 			: nobles > 1 ? tx(`Żadna wioska nie ma ${nobles} szlachciców z eskortą (${escortText(s) || '0'} na każdego następnego).`, `No village has ${nobles} nobles with escort (${escortText(s) || '0'} for each further one).`)
 			: nobles === 1 ? tx('Żadna wioska nie ma szlachcica z tymi wojskami.', 'No village has a noble with these troops.')
-			: tx('Żadna wioska nie ma tych wojsk.', 'No village has these troops.');
+			: !klin && s.minPop > 0 ? tx('Żadna wioska nie ma tylu wojsk.', 'No village has that many troops.') : tx('Żadna wioska nie ma tych wojsk.', 'No village has these troops.');
 		const late = all.length ? lateInfo(all.map(r => r.cmd.send), rows.length, landing, klin) : '';
 		if (!rows.length) { out.html(`<p style="margin:0"><b>${none}</b>${late}</p>`); return; }
 		out.html(`<p style="margin:0 0 4px 0">${tx('Zdążą wioski', 'Villages in time')}: <b class="pk-count">${rows.length}</b> ${tx('z', 'of')} ${all.length} · ${tx('wejście', 'arrival')} <b>${fmtFull(landing)}</b>${late} · <a href="#" id="${NS}_bb">[${tx('rozpiska BB', 'BB code list')}]</a></p>
@@ -697,11 +755,7 @@
 		const owner = ($('#content_value a[href*="screen=info_player"]').first().attr('href') || '').match(/[?&]id=(\d+)/);
 		const own = target.own || (owner && owner[1] === String(game_data.player.id));
 		const state = { target, speeds, villages: data.villages, groups: data.groups };
-		const s = target.own || (own && findTrain()) ? switchMode(saved, 'klin', target.id) : saved;
-		// zapisana godzina: w Klinie tylko dla tej samej wioski i gdy jeszcze nie minęła; w Ataku miniona → ta sama godzina dziś albo jutro
-		const [, time] = splitLanding(s.landing), past = !(parseLanding(s.landing) > nowMs());
-		if (s.mode === 'klin' && (past || s.klinFor !== target.id)) { s.landing = ''; }
-		else if (time && past) { s.landing = `${autoDate(time)} ${time}`; }
+		const s = freshLanding(target.own || (own && findTrain()) ? switchMode(saved, 'klin', target.id) : saved, target.id);
 		syncDate(state, s);
 		render(Object.assign(state, { s: s.mode === 'klin' ? fillTrain(state, s) : s }));
 	}
