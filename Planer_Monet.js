@@ -1,5 +1,5 @@
 /*
- * Planer Monet v1.7.0
+ * Planer Monet v1.7.1
  * Autor: Mavionis
  *
  * Przegląd > Budynki: uruchom skrypt. (Na innym ekranie przenosi do Przeglądu > Budynki ze wszystkimi wioskami.)
@@ -21,11 +21,11 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer Monet', 'Coin Planner (Planer Monet)');
-	const VERSION = 'v1.7.0';
+	const VERSION = 'v1.7.1';
 	const NS = 'PlanerMonet';
 	const COIN = { wood: 28000, stone: 30000, iron: 25000 };   // koszt 1 monety bez flagi
 	const PACKAGE = 0.10;                                        // pakiet surowców: 10% pojemności spichlerza
-	const TOP_FLAG = 0.23;                                       // fioletowa flaga; z Bonusem flagi −46%
+	const TOP_FLAG = 0.23;                                       // flaga poziomu 8 (poziom 9 to 24%); z Bonusem flagi −46%
 	const PALACE_REQ = { main: 20, smith: 20, market: 10 };
 	const REQ_NAMES = tx({ main: 'Ratusz', smith: 'Kuźnia', market: 'Rynek' }, { main: 'Headquarters', smith: 'Smithy', market: 'Market' });
 
@@ -256,7 +256,7 @@
 					<tr><td>${tx(`Najwięcej Pałaców`, `Maximum number of Academies`)}</td><td><input type="text" id="${NS}_max" value="${s.max || ''}" style="width:35px">
 						<small>${tx(`– możesz zostawić puste. Wpisz np. tyle, ile masz dobrych flag. Gdy Pałaców jest mało, kupcy mogą iść dalej, niż ustawiono wyżej`, `– can be left empty. For example, the number of good flags you have. With few Academies, merchants may travel further than set above`)}</small></td></tr>
 					<tr><td>${tx('Pałac w budowie', 'Academy under construction')}</td><td><label><input type="checkbox" id="${NS}_queued" ${s.useQueued ? 'checked' : ''}> ${tx(`licz jak gotowy Pałac`, `count it as finished`)}</label></td></tr>
-					<tr><td>${tx('Bonus flagi', 'Flag booster')}</td><td>${tx('włączaj, gdy surowce wysyła co najmniej', 'use it when resources are sent by at least')} <input type="text" id="${NS}_bonus" value="${s.bonusMin}" style="width:30px"> <span id="${NS}_bonusUnit"></span></td></tr>
+					<tr><td>${tx('Bonus flagi', 'Flag Booster')}</td><td>${tx('włączaj, gdy surowce wysyła co najmniej', 'use it when resources are sent by at least')} <input type="text" id="${NS}_bonus" value="${s.bonusMin}" style="width:30px"> <span id="${NS}_bonusUnit"></span></td></tr>
 				</table>
 				<div id="${NS}_out"></div>
 			</div>`);
@@ -319,7 +319,7 @@
 				<td>${i === 0 ? `<b>${tx('najlepsza', 'best')}</b>` : tx(`${i + 1}. najlepsza`, `no. ${i + 1}`)}</td>
 				<td>${bonus ? `<b style="color:#060">${tx('TAK', 'YES')}</b> <small>+${fmt(g.bonus.coins - g.top.coins)} ${coinsWord(g.bonus.coins - g.top.coins)}/${tx('falę', 'wave')}</small>` : `<small>${tx('nie', 'no')}</small>`}</td>
 				<td>${g.senders.length ? g.senders.slice().sort((p, q) => p.d - q.d).map(x => `${esc(x.v.name)} <small>(${f1(x.d)}${minPerField ? `, ${time(x.d)}` : ''})</small>`).join(', ')
-					+ ` <a href="#" class="${NS}_copy" data-coords="${g.senders.map(x => `${x.v.x}|${x.v.y}`).join(' ')}" title="${tx(`współrzędne do „Dodaj współrzędne” w grupach ręcznych`, `coordinates to paste into a manual group`)}">[${tx('współrzędne', 'coordinates')}]</a>` : `<small>${tx('tylko własne surowce', 'only its own resources')}</small>`}</td></tr>`;
+					+ ` <a href="#" class="${NS}_copy" data-coords="${g.senders.map(x => `${x.v.x}|${x.v.y}`).join(' ')}" title="${tx(`współrzędne do „Dodaj współrzędne” w grupach ręcznych`, `coordinates to paste into Manual Groups`)}">[${tx('współrzędne', 'coordinates')}]</a>` : `<small>${tx('tylko własne surowce', 'only its own resources')}</small>`}</td></tr>`;
 		}).join('');
 		const cand = a.candidates.map(x => `<tr>
 			<td><b>${esc(x.c.name)}</b> <small>${x.c.x}|${x.c.y}</small></td>
@@ -348,15 +348,15 @@
 			<div style="overflow-x:auto"><table class="vis" style="width:100%">
 				<tr><th colspan="9">${tx(`Gdzie bić monety, skąd brać surowce, jaka flaga`, `Where to mint coins, where to get resources, which flag`)}</th></tr>
 				<tr><th>#</th><th>${tx('Bij monety w', 'Mint in')}</th><th>${tx('Wiosek wysył.', 'Sending villages')}</th><th>${tx('Najdalej (pola)', 'Farthest (fields)')}</th><th>${tx('Surowce/falę', 'Resources/wave')}<br><small>${tx('każdego rodzaju', 'of each type')}</small></th>
-					<th>${tx('Monet/falę', 'Coins/wave')}<br><small>${tx('bez flagi → z flagą', 'no flag → with flag')}</small></th><th>${tx('Flaga', 'Flag')}</th><th>${tx('Bonus flagi', 'Flag booster')}<br><small>${tx('dodatkowe monety', 'extra coins')}</small></th><th>${tx('Pobieraj surowce z', 'Get resources from')} <small>(${tx('odległość', 'distance')})</small></th></tr>
+					<th>${tx('Monet/falę', 'Coins/wave')}<br><small>${tx('bez flagi → z flagą', 'no flag → with flag')}</small></th><th>${tx('Flaga', 'Flag')}</th><th>${tx('Bonus flagi', 'Flag Booster')}<br><small>${tx('dodatkowe monety', 'extra coins')}</small></th><th>${tx('Pobieraj surowce z', 'Get resources from')} <small>(${tx('odległość', 'distance')})</small></th></tr>
 				${rank}
 			</table></div>
 			<p style="margin:4px 0 2px 0">${tx(`Współrzędne wszystkich Pałaców do bicia (np. grupa „Monety”)`, `Coordinates of all minting villages (e.g. for a “Coins” group)`)}: <a href="#" class="${NS}_copy" data-coords="${a.ranking.map(g => `${g.palace.x}|${g.palace.y}`).join(' ')}">[${tx('współrzędne', 'coordinates')}]</a></p>
-			<div id="${NS}_copybox" style="display:none;margin:2px 0"><input type="text" readonly style="width:95%"> <br><small>${tx(`Skopiowane do schowka (jeśli przeglądarka pozwoliła) – wklej w Grupy &gt; Ręczne grupy &gt; „Dodaj współrzędne”.`, `Copied to the clipboard (if the browser allowed it) – paste into a manual group.`)}</small></div>
-			<p style="margin:4px 0 8px 0"><small>${tx(`Najlepszą flagę „Obniżenie kosztu monet” zakładaj na 1. miejscu, drugą na 2. itd. Monety „z flagą” i z Bonusem liczę dla najlepszej, fioletowej flagi (−23%); słabsza da mniej. Fala = pakiet surowców (10% spichlerza) w każdej wiosce grupy.
+			<div id="${NS}_copybox" style="display:none;margin:2px 0"><input type="text" readonly style="width:95%"> <br><small>${tx(`Skopiowane do schowka (jeśli przeglądarka pozwoliła) – wklej w Grupy &gt; Ręczne grupy &gt; „Dodaj współrzędne”.`, `Copied to the clipboard (if the browser allowed it) – paste into Overviews &gt; Groups &gt; Manual Groups.`)}</small></div>
+			<p style="margin:4px 0 8px 0"><small>${tx(`Najlepszą flagę „Obniżenie kosztu monet” zakładaj na 1. miejscu, drugą na 2. itd. Monety „z flagą” i z Bonusem liczę dla flagi −23%; słabsza da mniej. Fala = pakiet surowców (10% spichlerza) w każdej wiosce grupy.
 				Bonus flagi opłaca się przy intensywnych falach (ok. 30+ pakietów w 48 h); zmiana flagi kasuje bonus.`,
-				`Put your best coin cost flag on no. 1, the second best on no. 2 and so on. Coins “with flag” and with the booster assume the best, purple flag (−23%); a weaker one gives less. Wave = a resource package (10% of the warehouse) in every village of the group.
-				The flag booster pays off with intensive waves (about 30+ packages in 48 h); changing the flag removes the booster.`)}</small></p>
+				`Put your best “Lower coin costs” flag on no. 1, the second best on no. 2 and so on. Coins “with flag” and with the Flag Booster are calculated for a −23% flag; a weaker one gives less. Wave = a resource package (10% of the warehouse) in every village of the group.
+				The Flag Booster pays off with intensive waves (about 30+ packages in 48 h); changing the flag ends the boost.`)}</small></p>
 			<div style="overflow-x:auto"><table class="vis" style="width:100%">
 				<tr><th colspan="5">${tx(`Gdzie zbudować nowy Pałac – najlepsze miejsca`, `Where to build a new Academy – best places`)}</th></tr>
 				<tr><th>${tx('Wioska', 'Village')}</th><th>${tx('Najdłuższa trasa', 'Longest route')}</th><th>${tx('Średnia trasa', 'Average route')}</th><th>${tx('Przejmie wiosek', 'Villages taken over')}</th><th>${tx('Wymagania', 'Requirements')}</th></tr>
