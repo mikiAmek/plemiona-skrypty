@@ -1,11 +1,11 @@
-/* Numerator Wiosek v1.4.1 • Mavionis
+/* Numerator Wiosek v1.4.2 • Mavionis
    Podgląd nie zmienia nazw. Każdy krok wymaga osobnego działania użytkownika. */
 (function(){
 'use strict';
 const gd=typeof window==='undefined'?{}:window.game_data||{};
 const isPL=/^pl(?:[_-]|$)/i.test(gd.locale||gd.market||'');
 const tx=(pl,en)=>isPL?pl:en;
-const NS='NumeratorWiosek', V='1.4.1';
+const NS='NumeratorWiosek', V='1.4.2';
 	const DEFAULTS = {firstLetter:'A',
 		style: 'letters',     // 'letters' – litera grupy + numer; 'textnr' – tekst + numer; 'nr' – tylko numer; 'same' – ta sama nazwa; 'custom' – własny wzór
 		text: tx('Wioska','Village'),
@@ -156,12 +156,18 @@ function letterFromName(pattern,v){
  const m=new RegExp('^'+re+'$').exec(v.name);
  return m?m[1]:'';
 }
+// O ile liter przesunięte są obecne nazwy bez wpisu w rejestrze. Przy zmianie A → D nazwy zaczynają się jeszcze
+// od A, więc liczymy od najniższej litery, którą mają co najmniej dwie wioski (jedna może być przejęta).
+// Raz rozpoczęty plan pamięta tę wartość, żeby po przerwaniu liczył się dalej tak samo.
+function letterShift(vs,reg,s,pattern,book){
+ const shift=offset(s);
+ if(!shift)return 0;
+ if(book.base?.first===s.firstLetter)return book.base.shift;
+ const counts=new Map();
+ for(const v of vs)if(reg[v.id]?.name!==v.name){const t=letterFromName(pattern,v);if(t.length===1)counts.set(t,(counts.get(t)||0)+1)}
+ return Math.min(shift,...[...counts].filter(([,n])=>n>1).map(([t])=>t.charCodeAt(0)-65));
+}
 function letterGroups(clusters,reg,reset,delta=0,pattern='{G} {nr}'){
- // Nazwy bez wpisu w rejestrze z literą sprzed wybranej pierwszej (np. A przy starcie od D) liczymy od najniższej używanej litery
- if(delta&&!reset){
-  const old=clusters.flatMap(c=>c.filter(v=>reg[v.id]?.name!==v.name).map(v=>letterFromName(pattern,v))).filter(t=>t.length===1).map(t=>t.charCodeAt(0)-65);
-  if(old.length>1)delta=Math.min(delta,...old);
- }
  const codes=new Map(),used=new Set(),out=new Map();
  if(!reset)for(const members of clusters){
   const votes=new Map();
@@ -259,12 +265,24 @@ function makePlan(input,s,book={}){
  if(!same&&s.mode==='islands'&&!(s.gap>=1&&s.gap<=1500))throw Error(tx('Odległość musi wynosić od 1 do 1500 pól.','Distance must be between 1 and 1500 fields.'));
  if(same&&!s.text.trim())throw Error(tx('Podaj nazwę.','Enter a name.'));
  const reset=s.policy==='reset',strict=s.policy==='order';
- let groups,outside=[];
+ // Numer z nazwy w innym formacie, np. „Wieś 024”. Ten sam tekst muszą mieć co najmniej dwie wioski,
+ // inaczej to przypadkowa liczba („Co? Minus 100”). Kontynent i współrzędne pomijamy.
+ const oldNumber=new Map(),byText=new Map();
+ for(const v of vs){
+  const m=/^(.*\s)?(\d{1,9})$/.exec(v.name.replace(/\s*(\(\d+\|\d+\)|\bK\d+\b)/g,''));
+  if(m){const t=m[1]||'';if(!byText.has(t))byText.set(t,[]);byText.get(t).push([v.id,+m[2]])}
+ }
+ for(const list of byText.values())if(list.length>1)for(const [id,n] of list)oldNumber.set(id,n);
+ let groups,outside=[],base=book.base;
  if(same||s.mode==='all')groups=[{members:vs,label:tx('Wszystkie','All'),start:1,code:'A'}];
  else if(s.mode==='rules')({groups,outside}=zones(vs,parseRules(s.rules)));
  else{
   const clusters=islands(vs,s.gap);
-  if(letter)groups=letterGroups(clusters,reg,reset,offset(s),s.style==='letters'?'{G} {nr}':s.pattern);
+  if(letter){
+   const pattern=s.style==='letters'?'{G} {nr}':s.pattern;
+   base={first:s.firstLetter,shift:letterShift(vs,reg,s,pattern,book)};
+   groups=letterGroups(clusters,reg,reset,base.shift,pattern);
+  }
   else{
    groups=stableBlocks(clusters,s,book);
   }
@@ -306,7 +324,7 @@ function makePlan(input,s,book={}){
     members.forEach((v,j)=>{if(reg[v.id]?.name===v.name)take(j,old[j])});
     old.forEach((n,j)=>take(j,n));
     members.forEach((v,j)=>{const r=reg[v.id];if(r?.name===v.name)take(j,r.nr)});
-    members.forEach((v,j)=>{if(old[j]==null&&!reg[v.id]){const m=/(?:^|\s)([0-9]{1,9})$/.exec(v.name.replace(/\s*(\(\d+\|\d+\)|\bK\d+\b)/g,''));if(m&&(g.blocks||+m[1]<g.start+100*Math.ceil(members.length/100)))take(j,+m[1])}});
+    members.forEach((v,j)=>{const n=oldNumber.get(v.id);if(old[j]==null&&!reg[v.id]&&n!=null&&(g.blocks||n<g.start+100*Math.ceil(members.length/100)))take(j,n)});
    }
    let n=g.blocks?1:g.start;const at=g.at||((k)=>k);
    members.forEach((v,j)=>{if(nums[j]===undefined){while(true){
@@ -330,7 +348,7 @@ function makePlan(input,s,book={}){
   for(const r of rows)if(!r.problem&&counts.get(r.target)>1)r.problem=tx('Powtórzenie','Duplicate');
  }
  if(warnings.length)warnings.splice(0,warnings.length,tx('Zmienią się nazwy z numerem: ','Numbered names to change: ')+warnings.slice(0,9).join(', ')+(warnings.length>9?' …':''));
- return {rows,summary,blocks:groups[0].blocks?blocks:book.blocks,centers,warnings:[...notes,...warnings],outside,same};
+ return {rows,summary,base,blocks:groups[0].blocks?blocks:book.blocks,centers,warnings:[...notes,...warnings],outside,same};
 }
 
 
@@ -460,7 +478,7 @@ function sync(){
  matchMode();
  const {same,custom,groups,numbered,zone,style}=flags();
  for(const r of root.querySelectorAll('[data-choice]'))r.checked=r.value===val(r.dataset.choice);
- for(const [k,on] of Object.entries({text:same||style==='textnr',pattern:custom,digits:numbered,gap:groups&&val('mode')==='islands',point:numbered&&val('origin')==='point',recenter:numbered&&val('origin')==='center'&&val('mode')!=='rules'}))find(k).parentElement.hidden=!on;
+ for(const [k,on] of Object.entries({text:same||style==='textnr',pattern:custom,digits:numbered,gap:groups&&val('mode')==='islands',point:numbered&&val('origin')==='point',recenter:numbered&&val('origin')==='center'&&(!zone||zlist.some(z=>z.type==='K'||z.type==='*'))}))find(k).parentElement.hidden=!on;
  for(const [k,on] of Object.entries({tags:custom,groups,zones:groups&&zone,individual:numbered&&val('mode')!=='all',numbers:numbered,here:numbered&&val('origin')==='point'}))find(k).hidden=!on;
  root.querySelector('[data-line="origin"]').hidden=!numbered;
  find('policyHint').textContent=modes.find(m=>m[0]===val('policy'))[2];
@@ -480,9 +498,10 @@ function sync(){
  tx('{G} wstawia literę skupiska, niezależnie od grup w grze.','{G} inserts the cluster letter, independent of in-game groups.');
  find('geoHint').textContent=(base+(usesG?' '+letter:'')).trim();
  root.querySelector('[data-choice="origin"][value="center"]').nextSibling.textContent=' '+(all?tx('Od środka wszystkich wiosek','From the centre of all villages'):zone?tx('Od środka każdej strefy','From each zone centre'):tx('Od środka każdego skupiska','From each cluster centre'));
- find('recenter').nextSibling.textContent=' '+(all?tx('Wyznacz ponownie środek wszystkich wiosek','Recalculate the centre of all villages'):tx('Wyznacz ponownie środki skupisk','Recalculate cluster centres'));
+ find('recenter').nextSibling.textContent=' '+(all?tx('Wyznacz ponownie środek wszystkich wiosek','Recalculate the centre of all villages'):zone?tx('Wyznacz ponownie środki kontynentów i „Pozostałych”','Recalculate the centres of continent and remaining zones'):tx('Wyznacz ponownie środki skupisk','Recalculate cluster centres'));
  find('recenter').parentElement.querySelector('small').textContent=tx('Po zdobyciu lub utracie wiosek nowy środek może zmienić kolejność. Zostaw odznaczone, aby użyć zapamiętanego środka.','Gaining or losing villages can shift the centre and change the order. Leave unchecked to use the saved centre.');
  find('orderHint').textContent=keep?tx('Wioski bez numeru dostają wolne numery od najbliższej do najdalszej. Pasujące numery zostają.','Villages without numbers get free numbers from nearest to farthest. Matching numbers stay in place.'):tx('Numery rosną od najbliższej wioski do najdalszej.','Numbers increase from the nearest village to the farthest.');
+ if(val('origin')==='point')find('orderHint').textContent=tx('Wpisz współrzędne z mapy. Najbliższa im wioska jest pierwsza, dalsze dostają kolejne numery.','Enter map coordinates. The nearest village comes first, farther ones follow.')+(keep?tx(' Pasujące numery zostają.',' Matching numbers stay in place.'):'');
  drawPoints();
 
  if(!/^[1-6]$/.test(val('digits')))find('digits').value='3';
@@ -558,7 +577,7 @@ function configure(){
 }
 function readOptions(layoutOnly=false){
  const s=getSettings();s.digits=+s.digits;s.gap=Number(s.gap.replace(',','.'));s.recenter=find('recenter').checked;
- const f=flags();if(!f.groups||!f.numbered&&!f.zone&&!s.pattern.includes('{G}'))s.mode='all';if(!f.numbered){s.origin='center';s.recenter=false;s.policy='keep';s.digits=3}if(s.origin!=='center'||s.mode==='rules')s.recenter=false;s.points={};
+ const f=flags();if(!f.groups||!f.numbered&&!f.zone&&!s.pattern.includes('{G}'))s.mode='all';if(!f.numbered){s.origin='center';s.recenter=false;s.policy='keep';s.digits=3}if(s.origin!=='center')s.recenter=false;s.points={};
  if(!layoutOnly&&f.numbered&&s.mode!=='all')for(const [code,value] of Object.entries(overrides[s.mode]||{})){
   try{point(value)}catch{
    find('config').open=true;find('individual').open=true;drawPoints();
@@ -684,7 +703,7 @@ function preview(backup){
  put('active136',p.id);
  if(!backup&&!p.blocked&&!p.rows.some(pending)){
   for(const r of p.rows)if(r.nr!=null)book.reg[r.id]={name:r.target,nr:r.nr,code:r.letter?r.baseCode:undefined};
-  book.blocks=p.blocks;book.centers=p.centers;put('book136',book);
+  book.blocks=p.blocks;book.centers=p.centers;book.base=p.base;put('book136',book);
  }
  plan=p;limit=150;
  if(!backup){
@@ -712,9 +731,8 @@ function secure(p){
  if(!p.restore&&JSON.stringify(hist[0]?.names)!==JSON.stringify(snap.names))hist=[snap,...hist].slice(0,5);
  put('backups',hist);listCopies();
  if(!p.restore){
-  p.book.blocks=p.blocks;p.book.centers=p.centers;
-  // także wioski czekające na zmianę: dzięki temu przerwany plan liczy się dalej tak samo
-  for(const r of p.rows)if(r.nr!=null)p.book.reg[r.id]={name:r.old,nr:r.nr,code:r.letter?r.baseCode:undefined};
+  p.book.blocks=p.blocks;p.book.centers=p.centers;p.book.base=p.base;
+  for(const r of p.rows)if(r.old===r.target&&r.nr!=null)p.book.reg[r.id]={name:r.target,nr:r.nr,code:r.letter?r.baseCode:undefined};
   put('book136',p.book);
  }
  p.saved=true;
@@ -820,7 +838,7 @@ resetBtn.onclick=()=>{
   // uszkodzone kopie odkładamy pod inną nazwę, żeby nie blokowały skryptu
   for(const k of ['original','backups']){
    let good=false;try{const v=get(k,null);good=v===null||(k==='original'?namesOK(v):Array.isArray(v)&&v.every(namesOK))}catch{}
-   if(!good){localStorage.setItem(prefix+k+'_uszkodzona',localStorage.getItem(prefix+k));localStorage.removeItem(prefix+k)}
+   if(!good){const t=localStorage.getItem(prefix+k);localStorage.removeItem(prefix+k);try{localStorage.setItem(prefix+k+'_uszkodzona',t)}catch{}}
   }find('recenter').checked=false;init();find('config').open=true}catch(e){message(e)}
 };
 try{init()}catch(e){invalidate();message(e);find('copies').open=true}
@@ -880,7 +898,8 @@ const repeats=new Set();window.addEventListener('keydown',e=>{
   if(e.target===find('next')&&(e.repeat||held))e.preventDefault();
   held=true;
  }
- if(!e.repeat&&/^\d$/.test(e.key))presses++;
+ // cyfra wpisywana w pole tekstowe nie uruchamia skrótu
+ if(!e.repeat&&/^\d$/.test(e.key)&&!e.target.closest?.('input:not([type=radio],[type=checkbox],[type=button]),textarea,select'))presses++;
  if(e.repeat){repeats.add(e.code||e.key);window.NW141repeat=true}
 },true);
 window.addEventListener('keyup',e=>{if(e.key==='Enter'||e.key===' ')held=false;repeats.delete(e.code||e.key);window.NW141repeat=!!repeats.size},true);
@@ -889,8 +908,9 @@ window.addEventListener('blur',()=>{repeats.clear();held=false;window.NW141repea
 // cyfry (tylko do nich można przypisać skrót) albo kliknięcia w pasek skrótów.
 window.addEventListener('pointerdown',e=>{if(e.target.closest?.('#quickbar_contents'))presses++},true);
 window.NW141=()=>{
- if(busy||usedPress===presses)return;
- usedPress=presses;
+ if(usedPress===presses)return;
+ usedPress=presses; // naciśnięcie w trakcie zmiany przepada, a nie wykonuje się później
+ if(busy)return;
  if(!plan||!next||next.error||plan.blocked)return message(tx('Sprawdź plan i następny cel.','Check the plan and next target.'));
  if(!window.NW141repeat&&!window.event?.repeat&&next&&!next.error&&!document.hidden&&root.isConnected&&!root.querySelector('input:focus,textarea:focus,select:focus')&&find('target').getBoundingClientRect().top>=0&&find('target').getBoundingClientRect().bottom<=innerHeight&&find('target').getBoundingClientRect().height>0)step();else message(tx('Pokaż cel i zakończ edycję pól.','Show the target and finish editing fields.'));
 };
