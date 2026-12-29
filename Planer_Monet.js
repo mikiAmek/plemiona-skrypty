@@ -1,5 +1,5 @@
 /*
- * Planer Monet v1.6.1
+ * Planer Monet v1.6.2
  * Autor: Mavionis
  *
  * Przegląd > Budynki: uruchom skrypt. (Na innym ekranie przenosi do Przeglądu > Budynki ze wszystkimi wioskami.)
@@ -18,7 +18,7 @@
 	'use strict';
 
 	const NAME = 'Planer Monet';
-	const VERSION = 'v1.6.1';
+	const VERSION = 'v1.6.2';
 	const NS = 'PlanerMonet';
 	const COIN = { wood: 28000, stone: 30000, iron: 25000 };   // koszt 1 monety bez flagi
 	const PACKAGE = 0.10;                                        // pakiet surowców: 10% pojemności spichlerza
@@ -241,15 +241,15 @@
 				<h3 style="margin:0 0 6px 0">${NAME} <small>${VERSION}</small></h3>
 				<table class="vis" style="width:100%">
 					<tr><th colspan="2">Ustawienia</th></tr>
-					<tr><td style="width:210px">Pomiń wioski</td><td><input type="text" id="${NS}_skip" value="${esc(s.skip)}" style="width:220px" placeholder="np. 101-106">
-						<small>– opcjonalnie; te wioski nie biorą udziału. Wpisz numery z końca nazwy po przecinku: „7, 12” albo od–do: „101-106” (= wioski 101, 102 … 106)</small></td></tr>
-					<tr><td>Kupcy najdalej</td><td>pola: do <input type="text" id="${NS}_far" value="${String(s.far).replace('.', ',')}" style="width:35px">
-						${minPerField ? `= minuty: do <input type="text" id="${NS}_min" value="${Math.round(s.far * minPerField)}" style="width:35px"> (w jedną stronę)` : ''}
-						<small>– skrypt wybierze jak najmniej Pałaców, przy których żadna trasa nie będzie dłuższa. Mniej pól = szybsze fale, ale więcej Pałaców i flag; więcej pól = mniej Pałaców. Wioski leżące dalej od każdego Pałacu pomijam</small></td></tr>
-					<tr><td>Najwięcej Pałaców</td><td><input type="text" id="${NS}_max" value="${s.max || ''}" style="width:35px" placeholder="–">
-						<small>– opcjonalnie, np. tyle, ile masz dobrych flag. Jeśli to za mało na wszystkie wioski, skrypt obejmie ich jak najwięcej, a resztę wypisze</small></td></tr>
+					<tr><td style="width:210px">Pomiń wioski</td><td><input type="text" id="${NS}_skip" value="${esc(s.skip)}" style="width:220px">
+						<small>– możesz zostawić puste. Numery wiosek, których skrypt ma nie brać pod uwagę, po przecinku</small></td></tr>
+					<tr><td>Kupcy najdalej</td><td><input type="text" id="${NS}_far" value="${String(s.far).replace('.', ',')}" style="width:35px"> <span id="${NS}_farUnit"></span>${minPerField
+						? `, czyli <input type="text" id="${NS}_min" value="${Math.round(s.far * minPerField)}" style="width:35px"> min drogi w jedną stronę` : ''}
+						<small>– im bliżej, tym szybciej dochodzą surowce, ale potrzeba więcej Pałaców i flag</small></td></tr>
+					<tr><td>Najwięcej Pałaców</td><td><input type="text" id="${NS}_max" value="${s.max || ''}" style="width:35px">
+						<small>– możesz zostawić puste. Wpisz np. tyle, ile masz dobrych flag</small></td></tr>
 					<tr><td>Pałac w budowie</td><td><label><input type="checkbox" id="${NS}_queued" ${s.useQueued ? 'checked' : ''}> licz jak gotowy Pałac</label></td></tr>
-					<tr><td>Bonus flagi</td><td>gdy liczba wiosek wysyłających w grupie to co najmniej <input type="text" id="${NS}_bonus" value="${s.bonusMin}" style="width:30px"></td></tr>
+					<tr><td>Bonus flagi</td><td>włączaj, gdy surowce wysyła co najmniej <input type="text" id="${NS}_bonus" value="${s.bonusMin}" style="width:30px"> <span id="${NS}_bonusUnit"></span></td></tr>
 				</table>
 				<div id="${NS}_out"></div>
 			</div>`);
@@ -267,11 +267,18 @@
 		};
 		// pola i minuty to jedno ustawienie: zmiana jednego przelicza drugie
 		const number = id => Number(String($(`#${NS}_${id}`).val()).replace(',', '.')) || 0;
+		const units = () => {
+			const far = number('far');
+			$(`#${NS}_farUnit`).text(Number.isInteger(far) ? plural(far, 'pole', 'pola', 'pól') : 'pola');
+			$(`#${NS}_bonusUnit`).text(plural(number('bonus'), 'wioska', 'wioski', 'wiosek'));
+		};
+		units();
 		let timer = null;
 		$('#' + NS).on('input', 'input:not([readonly])', function () {
 			if (this.id === NS + '_far' && minPerField) { $(`#${NS}_min`).val(Math.round(number('far') * minPerField) || ''); }
 			if (this.id === NS + '_min') { $(`#${NS}_far`).val(String(Math.round(number('min') / minPerField * 100) / 100).replace('.', ',')); }
 			if ([NS + '_far', NS + '_min', NS + '_max'].includes(this.id)) { storageSet('ustawienia', Object.assign(loadSettings(), { choice: null })); }
+			units();
 			clearTimeout(timer);
 			timer = setTimeout(redraw, 400); // licz dopiero, gdy gracz skończy pisać
 		});
