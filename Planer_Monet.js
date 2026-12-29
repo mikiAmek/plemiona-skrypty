@@ -1,5 +1,5 @@
 /*
- * Planer Monet v1.8.1
+ * Planer Monet v1.8.2
  * Autor: Mavionis
  *
  * Przegląd > Budynki: uruchom skrypt. (Na innym ekranie przenosi do Przeglądu > Budynki ze wszystkimi wioskami.)
@@ -20,7 +20,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer Monet', 'Coin Planner (Planer Monet)');
-	const VERSION = 'v1.8.1';
+	const VERSION = 'v1.8.2';
 	const NS = 'PlanerMonet';
 	const PALACE_REQ = { main: 20, smith: 20, market: 10 };
 	const REQ_NAMES = tx({ main: 'Ratusz', smith: 'Kuźnia', market: 'Rynek' }, { main: 'Headquarters', smith: 'Smithy', market: 'Market' });
@@ -39,9 +39,17 @@
 	const f1 = n => n.toFixed(1).replace('.', tx(',', '.'));
 	// Kupiec: 6 minut na pole podzielone przez prędkość świata; null = prędkość nieznana, wtedy pokazujemy same pola
 	let minPerField = null;
+	const short = n => String(n).replace('.', tx(',', '.'));
+	const up1 = n => Math.ceil(n * 10 - 1e-6) / 10;
+	// czas jak na targu: 0:06:45
 	const time = d => {
-		const m = Math.round(d * minPerField);
-		return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
+		const sec = Math.round(d * minPerField * 60), h = Math.floor(sec / 3600), two = n => String(n).padStart(2, '0');
+		return `${h}:${two(Math.floor(sec / 60) % 60)}:${two(sec % 60)}`;
+	};
+	// „6:45”, „1:05:17” albo same minuty („48”, „7,5”) → minuty
+	const minutes = text => {
+		const parts = String(text).trim().replace(',', '.').split(':').map(x => Number(x) || 0);
+		return parts.length === 1 ? parts[0] : parts.length === 2 ? parts[0] + parts[1] / 60 : parts[0] * 60 + parts[1] + parts[2] / 60;
 	};
 	const withFields = d => `${f1(d)} ${tx('pola', 'fields')}${minPerField ? ` (${time(d)})` : ''}`;
 	const withTime = d => f1(d) + (minPerField ? ` (${time(d)})` : '');
@@ -282,7 +290,7 @@
 				<table class="vis" style="width:100%">
 					<tr><th colspan="2">${tx(`Ustawienia`, `Settings`)}</th></tr>
 					<tr><td style="width:150px">${tx('Kupcy najdalej', 'Longest merchant route')}</td><td><input type="text" id="${NS}_far" value="${String(s.far).replace('.', tx(',', '.'))}" style="width:35px"> <span id="${NS}_farUnit"></span>${minPerField
-						? ` = <input type="text" id="${NS}_min" value="${Math.round(s.far * minPerField)}" style="width:35px"> min` : ''}</td></tr>
+						? ` = <input type="text" id="${NS}_min" value="${time(s.far)}" style="width:55px">` : ''}</td></tr>
 					<tr><td>${tx('Najwięcej Pałaców', 'Maximum Academies')}</td><td><input type="text" id="${NS}_max" value="${s.max || ''}" style="width:70px" placeholder="${tx('bez limitu', 'no limit')}"></td></tr>
 					<tr><td>${tx('Bonus flagi', 'Flag Booster')}</td><td>${tx('od', 'from')} <input type="text" id="${NS}_bonus" value="${s.bonusMin}" style="width:35px"> ${tx('wiosek w grupie', 'villages in a group')}</td></tr>
 					<tr><td>${tx('Pomiń wioski', 'Skip villages')}</td><td><input type="text" id="${NS}_skip" value="${esc(s.skip)}" style="width:220px" placeholder="${tx('współrzędne, np. 500|500 501|502', 'coordinates, e.g. 500|500 501|502')}"></td></tr>
@@ -315,12 +323,14 @@
 		units();
 		let timer = null;
 		$('#' + NS).on('input', 'input:not([readonly])', function () {
-			if (this.id === NS + '_far' && minPerField) { $(`#${NS}_min`).val(Math.round(number('far') * minPerField) || ''); }
-			if (this.id === NS + '_min') { $(`#${NS}_far`).val(String(Math.floor((number('min') + 0.499) / minPerField * 100) / 100).replace('.', tx(',', '.'))); }
+			if (this.id === NS + '_far' && minPerField) { $(`#${NS}_min`).val(number('far') ? time(number('far')) : ''); }
+			if (this.id === NS + '_min') { $(`#${NS}_far`).val(short(up1(minutes($(this).val()) / minPerField))); }
 			units();
 			clearTimeout(timer);
 			timer = setTimeout(redraw, 400); // licz dopiero, gdy gracz skończy pisać
 		});
+		// po wpisaniu samych minut pokaż je w tym samym zapisie co w grze: 48 → 0:48:00
+		$(`#${NS}_min`).on('change', function () { const m = minutes($(this).val()); $(this).val(m ? time(m / minPerField) : ''); });
 		// współrzędne albo cały plan BB: pokaż do skopiowania i spróbuj wstawić do schowka
 		const copy = text => {
 			$(`#${NS}_copybox`).show().find('textarea').val(text).trigger('focus').trigger('select');
