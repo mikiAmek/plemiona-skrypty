@@ -1,11 +1,11 @@
-/* Numerator Wiosek v1.4.2 • Mavionis
+/* Numerator Wiosek v1.4.3 • Mavionis
    Podgląd nie zmienia nazw. Każdy krok wymaga osobnego działania użytkownika. */
 (function(){
 'use strict';
 const gd=typeof window==='undefined'?{}:window.game_data||{};
 const isPL=/^pl(?:[_-]|$)/i.test(gd.locale||gd.market||'');
 const tx=(pl,en)=>isPL?pl:en;
-const NS='NumeratorWiosek', V='1.4.2';
+const NS='NumeratorWiosek', V='1.4.3';
 	const DEFAULTS = {firstLetter:'A',
 		style: 'letters',     // 'letters' – litera grupy + numer; 'textnr' – tekst + numer; 'nr' – tylko numer; 'same' – ta sama nazwa; 'custom' – własny wzór
 		text: tx('Wioska','Village'),
@@ -156,25 +156,32 @@ function letterFromName(pattern,v){
  const m=new RegExp('^'+re+'$').exec(v.name);
  return m?m[1]:'';
 }
-// O ile liter przesunięte są obecne nazwy bez wpisu w rejestrze. Przy zmianie A → D nazwy zaczynają się jeszcze
-// od A, więc liczymy od najniższej litery, którą mają co najmniej dwie wioski (jedna może być przejęta).
-// Raz rozpoczęty plan pamięta tę wartość, żeby po przerwaniu liczył się dalej tak samo.
-function letterShift(vs,reg,s,pattern,book){
- const shift=offset(s);
- if(!shift)return 0;
- if(book.base?.first===s.firstLetter)return book.base.shift;
- const counts=new Map();
- for(const v of vs)if(reg[v.id]?.name!==v.name){const t=letterFromName(pattern,v);if(t.length===1)counts.set(t,(counts.get(t)||0)+1)}
- return Math.min(shift,...[...counts].filter(([,n])=>n>1).map(([t])=>t.charCodeAt(0)-65));
+// Litery z nazw wiosek bez wpisu w rejestrze, przeliczone na układ od A (tak jak code w rejestrze).
+// book.old pamięta je z chwili rozpoczęcia planu: przy przerwanej zmianie A → D stare „D 001” to nadal czwarta
+// grupa, a „D 001” przejęte lub wpisane później to pierwsza.
+function oldLetters(vs,reg,s,pattern,book){
+ const shift=offset(s),known=v=>reg[v.id]?.name===v.name&&reg[v.id].code,found=new Map(),counts=new Map();
+ for(const v of vs)if(!known(v)){
+  const letter=letterFromName(pattern,v);if(!letter)continue;
+  found.set(v.id,letter);if(letter.length===1)counts.set(letter,(counts.get(letter)||0)+1);
+ }
+ // Bez rejestru liczymy od najniższej litery, którą mają co najmniej dwie wioski (jedna może być przejęta)
+ const from=vs.some(known)?shift:Math.min(shift,...[...counts].filter(([,n])=>n>1).map(([t])=>t.charCodeAt(0)-65));
+ const old={};
+ for(const v of vs)if(found.has(v.id)){
+  const saved=book.old?.[v.id];
+  old[v.id]={name:v.name,base:saved?.name===v.name?saved.base:shiftLetter(found.get(v.id),-from)};
+ }
+ return old;
 }
-function letterGroups(clusters,reg,reset,delta=0,pattern='{G} {nr}'){
+function letterGroups(clusters,reg,reset,old){
  const codes=new Map(),used=new Set(),out=new Map();
  if(!reset)for(const members of clusters){
   const votes=new Map();
   for(const v of members){
    const code=reg[v.id]?.name===v.name&&reg[v.id]?.code;
    if(code){codes.set(v.id,code);used.add(code);continue}
-   const letter=letterFromName(pattern,v),base=letter&&shiftLetter(letter,-delta);
+   const base=old[v.id]?.base;
    if(base){if(!votes.has(base))votes.set(base,[]);votes.get(base).push(v)}
   }
   for(const [code,list] of votes)if(list.length>=2||members.length===1){
@@ -273,15 +280,15 @@ function makePlan(input,s,book={}){
   if(m){const t=m[1]||'';if(!byText.has(t))byText.set(t,[]);byText.get(t).push([v.id,+m[2]])}
  }
  for(const list of byText.values())if(list.length>1)for(const [id,n] of list)oldNumber.set(id,n);
- let groups,outside=[],base=book.base;
+ let groups,outside=[],old=book.old;
  if(same||s.mode==='all')groups=[{members:vs,label:tx('Wszystkie','All'),start:1,code:'A'}];
  else if(s.mode==='rules')({groups,outside}=zones(vs,parseRules(s.rules)));
  else{
   const clusters=islands(vs,s.gap);
   if(letter){
    const pattern=s.style==='letters'?'{G} {nr}':s.pattern;
-   base={first:s.firstLetter,shift:letterShift(vs,reg,s,pattern,book)};
-   groups=letterGroups(clusters,reg,reset,base.shift,pattern);
+   old=oldLetters(vs,reg,s,pattern,book);
+   groups=letterGroups(clusters,reg,reset,old);
   }
   else{
    groups=stableBlocks(clusters,s,book);
@@ -348,7 +355,7 @@ function makePlan(input,s,book={}){
   for(const r of rows)if(!r.problem&&counts.get(r.target)>1)r.problem=tx('Powtórzenie','Duplicate');
  }
  if(warnings.length)warnings.splice(0,warnings.length,tx('Zmienią się nazwy z numerem: ','Numbered names to change: ')+warnings.slice(0,9).join(', ')+(warnings.length>9?' …':''));
- return {rows,summary,base,blocks:groups[0].blocks?blocks:book.blocks,centers,warnings:[...notes,...warnings],outside,same};
+ return {rows,summary,old,blocks:groups[0].blocks?blocks:book.blocks,centers,warnings:[...notes,...warnings],outside,same};
 }
 
 
@@ -365,7 +372,7 @@ if(q.get('screen')!=='overview_villages'||q.get('page')!=='-1'||(!document.query
  location.href=u.href;return;
 }
 if(document.getElementById(NS)){
- if(window.NW141)window.NW141();else alert(tx('Odśwież stronę przed zmianą wersji.','Reload the page before switching versions.'));
+ if(window.NW143)window.NW143();else alert(tx('Odśwież stronę przed zmianą wersji.','Reload the page before switching versions.'));
  return;
 }
 const host=document.querySelector('#content_value,#mobileContent');
@@ -394,7 +401,7 @@ const root=document.createElement('div');root.id=NS;
 const find=k=>root.querySelector('[data-id="'+k+'"]');
 const options=a=>a.map(([v,t])=>'<option value="'+esc(v)+'">'+esc(t)+'</option>').join('');
 const btn=(id,t)=>'<button type="button" class="btn" data-id="'+id+'">'+t+'</button>';
-const choices=(key,items)=>'<span class="nwchoices">'+items.map(([v,t])=>'<label><input type="radio" name="nw141_'+key+'" data-choice="'+key+'" value="'+v+'"> '+t+'</label>').join('')+'<select hidden data-id="'+key+'">'+options(items)+'</select></span>';
+const choices=(key,items)=>'<span class="nwchoices">'+items.map(([v,t])=>'<label><input type="radio" name="nw143_'+key+'" data-choice="'+key+'" value="'+v+'"> '+t+'</label>').join('')+'<select hidden data-id="'+key+'">'+options(items)+'</select></span>';
 const line=(key,title,html)=>'<div class="nwline" data-line="'+key+'"><b>'+title+'</b><div>'+html+'</div></div>';
 const head=t=>'<div class="nwhead">'+t+'</div>';
 const samplePatterns=[DEFAULTS.pattern,'{nr} {K}','OFF {nr}','{G}{nr}','{nr} ({x}|{y})'];
@@ -416,7 +423,7 @@ tx('<label>Odległość do <input data-id="gap" size="4"> pól</label><div data-
 line('origin',tx('Od czego rozpocząć numerację?','Where should numbering start?'),choices('origin',[['center',tx('Od środka grupy','From group centre')],['point',tx('Od wybranych współrzędnych','From selected coordinates')]])+'<small data-id="orderHint"></small>'+
 tx('<label>Punkt <input data-id="point" size="9" placeholder="382|610"></label>','<label>Point <input data-id="point" size="9" placeholder="382|610"></label>')+btn('here',tx('Bieżąca','Current village'))+tx('<label><input type="checkbox" data-id="recenter"> Przelicz środki grup<small>Po zdobyciu lub utracie wiosek nowy środek może zmienić kolejność numeracji. Aby zachować dotychczasowe numery, zostaw to pole puste i wybierz „Zachowaj numery”.</small></label>','<label><input type="checkbox" data-id="recenter"> Recalculate group centres<small>After you gain or lose villages, a new centre may change the numbering order. To keep existing numbers, leave this unchecked and select “Keep numbers”.</small></label>')+'<details data-id="individual"><summary data-id="originsTitle"></summary><small>'+tx('Wpisz współrzędne tylko w wybranych wierszach. Puste pole oznacza ustawienie domyślne. Kliknij „Podgląd”, aby sprawdzić kolejność.','Enter coordinates only in the rows you want to override. Leave a field blank to use its default. Click Preview to check the order.')+'</small><div data-id="origins"></div></details>')+
 '<div data-id="numbers">'+head(tx('Co zrobić z obecnymi numerami?','What should happen to existing numbers?'))+
-'<div class="nwpolicies" data-line="policy">'+modes.map(([v,title,hint])=>'<label><input type="radio" name="nw141_policy" data-choice="policy" value="'+v+'"><span><b>'+title+'</b><small>'+hint+'</small></span></label>').join('')+'<select data-id="policy" aria-describedby="nwPolicyHint" aria-label="'+tx('Tryb numeracji','Numbering mode')+'">'+options(modes)+'</select><small id="nwPolicyHint" data-id="policyHint" aria-live="polite"></small></div></div></section></details>';
+'<div class="nwpolicies" data-line="policy">'+modes.map(([v,title,hint])=>'<label><input type="radio" name="nw143_policy" data-choice="policy" value="'+v+'"><span><b>'+title+'</b><small>'+hint+'</small></span></label>').join('')+'<select data-id="policy" aria-describedby="nwPolicyHint" aria-label="'+tx('Tryb numeracji','Numbering mode')+'">'+options(modes)+'</select><small id="nwPolicyHint" data-id="policyHint" aria-live="polite"></small></div></div></section></details>';
 root.innerHTML='<style>'+
 '#NumeratorWiosek .nwpoints{max-width:680px;background:#fcf1d8;border:1px solid #d5b579;margin:4px 0}#NumeratorWiosek .nwprow{display:grid;grid-template-columns:12% 13% 36% 39%;align-items:center;padding:3px 6px;border-bottom:1px solid #dfc997}#NumeratorWiosek .nwphead{background:#e5cc96;padding:6px}#NumeratorWiosek input[data-origin],#NumeratorWiosek textarea{color:#301e0a;background:#fffaf0;border:1px solid #a68a5d}#NumeratorWiosek input[data-origin]{width:85px}#NumeratorWiosek [data-id=bar]{accent-color:#658440}@container(max-width:620px){#NumeratorWiosek .nwprow{grid-template-columns:22% 24% 54%}#NumeratorWiosek .nwprow>:last-child{grid-column:1/-1}#NumeratorWiosek .nwphead>:last-child{display:none}#NumeratorWiosek .nwprow input[data-origin]{width:50%}}'+
 
@@ -703,7 +710,7 @@ function preview(backup){
  put('active136',p.id);
  if(!backup&&!p.blocked&&!p.rows.some(pending)){
   for(const r of p.rows)if(r.nr!=null)book.reg[r.id]={name:r.target,nr:r.nr,code:r.letter?r.baseCode:undefined};
-  book.blocks=p.blocks;book.centers=p.centers;book.base=p.base;put('book136',book);
+  book.blocks=p.blocks;book.centers=p.centers;book.old=p.old;put('book136',book);
  }
  plan=p;limit=150;
  if(!backup){
@@ -731,7 +738,7 @@ function secure(p){
  if(!p.restore&&JSON.stringify(hist[0]?.names)!==JSON.stringify(snap.names))hist=[snap,...hist].slice(0,5);
  put('backups',hist);listCopies();
  if(!p.restore){
-  p.book.blocks=p.blocks;p.book.centers=p.centers;p.book.base=p.base;
+  p.book.blocks=p.blocks;p.book.centers=p.centers;p.book.old=p.old;
   for(const r of p.rows)if(r.old===r.target&&r.nr!=null)p.book.reg[r.id]={name:r.target,nr:r.nr,code:r.letter?r.baseCode:undefined};
   put('book136',p.book);
  }
@@ -900,18 +907,18 @@ const repeats=new Set();window.addEventListener('keydown',e=>{
  }
  // cyfra wpisywana w pole tekstowe nie uruchamia skrótu
  if(!e.repeat&&/^\d$/.test(e.key)&&!e.target.closest?.('input:not([type=radio],[type=checkbox],[type=button]),textarea,select'))presses++;
- if(e.repeat){repeats.add(e.code||e.key);window.NW141repeat=true}
+ if(e.repeat){repeats.add(e.code||e.key);window.NW143repeat=true}
 },true);
-window.addEventListener('keyup',e=>{if(e.key==='Enter'||e.key===' ')held=false;repeats.delete(e.code||e.key);window.NW141repeat=!!repeats.size},true);
-window.addEventListener('blur',()=>{repeats.clear();held=false;window.NW141repeat=false});
+window.addEventListener('keyup',e=>{if(e.key==='Enter'||e.key===' ')held=false;repeats.delete(e.code||e.key);window.NW143repeat=!!repeats.size},true);
+window.addEventListener('blur',()=>{repeats.clear();held=false;window.NW143repeat=false});
 // Gra potrafi wykonać skrót dwa razy po jednym naciśnięciu, więc każda zmiana wymaga nowego naciśnięcia
 // cyfry (tylko do nich można przypisać skrót) albo kliknięcia w pasek skrótów.
 window.addEventListener('pointerdown',e=>{if(e.target.closest?.('#quickbar_contents'))presses++},true);
-window.NW141=()=>{
+window.NW143=()=>{
  if(usedPress===presses)return;
  usedPress=presses; // naciśnięcie w trakcie zmiany przepada, a nie wykonuje się później
  if(busy)return;
  if(!plan||!next||next.error||plan.blocked)return message(tx('Sprawdź plan i następny cel.','Check the plan and next target.'));
- if(!window.NW141repeat&&!window.event?.repeat&&next&&!next.error&&!document.hidden&&root.isConnected&&!root.querySelector('input:focus,textarea:focus,select:focus')&&find('target').getBoundingClientRect().top>=0&&find('target').getBoundingClientRect().bottom<=innerHeight&&find('target').getBoundingClientRect().height>0)step();else message(tx('Pokaż cel i zakończ edycję pól.','Show the target and finish editing fields.'));
+ if(!window.NW143repeat&&!window.event?.repeat&&next&&!next.error&&!document.hidden&&root.isConnected&&!root.querySelector('input:focus,textarea:focus,select:focus')&&find('target').getBoundingClientRect().top>=0&&find('target').getBoundingClientRect().bottom<=innerHeight&&find('target').getBoundingClientRect().height>0)step();else message(tx('Pokaż cel i zakończ edycję pól.','Show the target and finish editing fields.'));
 };
 })();
