@@ -1,5 +1,5 @@
 /*
- * Równe Zbieractwo v2.7.8
+ * Równe Zbieractwo v2.7.10
  * Autor: Mavionis
  *
  * Plac > Zbieractwo masowe: uruchom skrypt. Pojawi się panel z ustawieniami.
@@ -33,7 +33,7 @@
 	}
 
 	const NAME = tx('Równe Zbieractwo', 'Equal Scavenging (Równe Zbieractwo)');
-	const VERSION = 'v2.7.8';
+	const VERSION = 'v2.7.10';
 	const NS = 'RowneZbieractwo';
 	const LATE_MARGIN = 10;             // s od wypełnienia do kliknięcia „Wyślij” (tryb Uzupełnij)
 	const EVEN = 180;                   // o tyle sekund najwyżej różnią się powroty poziomów w jednym zestawie
@@ -606,12 +606,13 @@
 		// „Optymalnie” ma dwie linie: bez ograniczeń (best) i z zakresem czasu (range)
 		const chosen = settings.mode === 'best' && settings.rangeOn ? 'range' : settings.mode;
 		const modeBox = (value, name) => `<label><input type="radio" name="${NS}_mode" value="${value}" ${chosen === value ? 'checked' : ''}> <b>${name}</b></label>`;
-		// czas zawsze w dwóch polach: godziny i minuty; brak ograniczenia (0) = oba puste
+		// czas jak na zegarze, w dwóch polach: godziny:minuty; brak ograniczenia (0) = oba puste
 		const timeBox = (id, hours, name) => {
 			const total = Math.round(hours * 60);
-			const box = (part, value, unit, label) => `<input type="text" inputmode="numeric" maxlength="4" id="${NS}_${id}_${part}" value="${total ? value : ''}" aria-label="${name}, ${label}" style="width:28px"> ${unit}`;
-			return `<span style="white-space:nowrap">${box('h', Math.floor(total / 60), tx('godz.', 'h'), tx('godziny', 'hours'))} ${box('m', total % 60, 'min', tx('minuty', 'minutes'))}</span>`;
+			const box = (part, value, label) => `<input type="text" inputmode="numeric" maxlength="${part === 'h' ? 2 : 3}" class="time" id="${NS}_${id}_${part}" value="${total ? value : ''}" placeholder="–" aria-label="${name}, ${label}">`;
+			return `<span style="white-space:nowrap">${box('h', Math.floor(total / 60), tx('godziny', 'hours'))}<b>:</b>${box('m', String(total % 60).padStart(2, '0'), tx('minuty', 'minutes'))}</span>`;
 		};
+
 
 		// gra ustawia etykietom display:block – w panelu mają być w jednej linii z polem
 		if (!$('#' + NS + '_style').length) {
@@ -635,6 +636,7 @@
 				#${NS} .tile:has(:focus-visible){box-shadow:0 0 0 1px #2b1600}
 				#${NS} .units input[type=number]{width:60px;max-width:100%;box-sizing:border-box}
 				#${NS} .gap{margin-right:16px}
+				#${NS} .time{width:26px;text-align:center;margin:0 2px}
 				#${NS} .mode{line-height:26px;padding-left:20px;text-indent:-20px}
 				#${NS} .bar{display:flex;align-items:center;gap:4px 12px;min-height:28px}
 				#${NS} .bar .btn{flex:none;margin:0}
@@ -672,7 +674,7 @@
 					<tr><td class="name" style="vertical-align:top;line-height:26px">${tx('Powrót', 'Return')}</td><td>
 						<div class="mode">${modeBox('best', tx('Optymalnie', 'Best'))} ${tx('bez ograniczeń', 'no limit')}</div>
 						<div class="mode">${modeBox('range', tx('Optymalnie', 'Best'))} <span style="white-space:nowrap">${tx('od', 'from')} ${timeBox('rmin', settings.rangeMin, tx('Powrót od', 'Return from'))}</span> <span style="white-space:nowrap">${tx('do', 'to')} ${timeBox('rmax', settings.rangeMax, tx('Powrót do', 'Return to'))}</span></div>
-						<div class="mode">${modeBox('time', tx('Wróć za', 'Return in'))} ${timeBox('hours', settings.hours, tx('Wróć za', 'Return in'))} ${tx('najpóźniej', 'at the latest')}</div>
+						<div class="mode">${modeBox('time', tx('Wróć za', 'Return in'))} ${timeBox('hours', settings.hours, tx('Wróć za', 'Return in'))} ${tx('najpóźniej', 'at the latest')} <small>${tx('(godziny:minuty)', '(hours:minutes)')}</small></div>
 						<div class="mode">${modeBox('fill', tx('Uzupełnij', 'Fill up'))} ${tx('wolne poziomy, powrót najwyżej', 'free levels, return at most')}
 							<span style="white-space:nowrap"><input type="text" id="${NS}_tol" value="${settings.tolMin}" aria-label="${tx('Ile minut później', 'Minutes later')}" style="width:35px"> ${tx('min po już wysłanych', 'min after those already sent')}</span></div>
 					</td></tr>
@@ -694,6 +696,25 @@
 				: '');
 		};
 		// wpisanie liczby od razu włącza tryb, do którego należy pole
+		// Dopełnianie czasu: wpisana godzina od razu dostaje minuty „00”, a po wyjściu z pola 90 minut zmienia się w 1:30
+		const pair = el => { const id = el.id.slice(0, -2); return [$('#' + id + '_h'), $('#' + id + '_m')]; };
+		// wejście do pola zaznacza liczbę, więc wpisana zastępuje starą (kliknięcie samo zdjęłoby zaznaczenie)
+		$('#' + NS).on('focusin', '.time', function () { this.select(); });
+		$('#' + NS).on('mousedown', '.time', function (e) { if (e.button === 0) { e.preventDefault(); this.focus(); this.select(); } });
+		$('#' + NS).on('input', '.time', function () {
+			const [h, m] = pair(this);
+			if (this === h[0]) {
+				if (h.val() && !m.val()) { m.val('00'); } else if (!h.val() && !Number(m.val())) { m.val(''); }
+			} else if (m.val() && !h.val()) { h.val('0'); }
+		});
+		$('#' + NS).on('focusout', '.time', function () {
+			const [h, m] = pair(this), time = readTime(this.id.slice(NS.length + 1, -2));
+			if (Number.isNaN(time)) { return; }   // błędny wpis zostaje, „Oblicz zestaw” powie, co poprawić
+			const total = Math.round(time * 60);
+			if (!total && this === h[0]) { return; }   // gracz może dopiero przechodzić do minut
+			h.val(total ? Math.floor(total / 60) : '');
+			m.val(total ? String(total % 60).padStart(2, '0') : '');
+		});
 		const pick = (name, value) => $(`input[name=${NS}_${name}][value=${value}]`).prop('checked', true);
 		$('#' + NS).on('input', `[id^=${NS}_rmin], [id^=${NS}_rmax]`, () => { pick('mode', 'range'); });
 		$('#' + NS).on('input', `[id^=${NS}_hours]`, () => { pick('mode', 'time'); });
@@ -854,8 +875,9 @@
 		if (sendRow.length && !$('#' + NS + '_next2').length) {
 			sendRow.after(`<div style="margin:6px 0;text-align:right"><input type="button" class="btn" id="${NS}_next2" value="${NAME}: ${tx('następny krok', 'next step')}"></div>`);
 		}
-		$(document).off('click.' + NS).on('click.' + NS, `#${NS}_next, #${NS}_next2`, runStep)
-			.on('click.' + NS, '#scavenge_mass_screen .send-row', () => showSent(8));
+		$(document).off('click.' + NS).on('click.' + NS, `#${NS}_next, #${NS}_next2`, runStep);
+		// gra zatrzymuje kliknięcie „Wyślij” u siebie, więc słuchamy, zanim do niej dotrze; tylko po to, żeby zmienić podpowiedź
+		document.addEventListener('click', e => { if ($(e.target).closest('#scavenge_mass_screen').length) { showSent(8); } }, true);
 
 		const plan = loadPlan();
 		if (plan) {
