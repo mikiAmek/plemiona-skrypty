@@ -1,5 +1,5 @@
 /*
- * Planer v2.10.2
+ * Planer v2.10.3
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -31,7 +31,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer', 'Attack Planner (Planer)');
-	const VERSION = 'v2.10.2';
+	const VERSION = 'v2.10.3';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 	const TROOPS = UNITS.filter(n => n !== 'snob');   // szlachciców ustawia osobne pole z liczbą
@@ -63,11 +63,15 @@
 		 return Number.isFinite(n) && n >= 0 ? n : d; };
 
 	// Zegar gry: Timing.getCurrentServerTime() to dokładny czas serwera (ms od 1970, UTC).
-	// Godziny pokazujemy w czasie serwera: UTC + server_utc_diff.
-	const utcDiff = () => (typeof server_utc_diff !== 'undefined' ? Number(server_utc_diff) : 3600) * 1000;
+	// Godziny pokazujemy w czasie serwera: UTC + server_utc_diff. Zmiana czasu (marzec, październik): gdy zegar przeglądarki
+	// idzie tak samo jak zegar serwera, przesunięcie bierzemy dla danej chwili, a nie z chwili otwarcia strony.
 	const nowMs = () => (typeof Timing !== 'undefined' && Timing.getCurrentServerTime ? Timing.getCurrentServerTime() : Date.now());
+	const PAGE_DIFF = (typeof server_utc_diff !== 'undefined' ? Number(server_utc_diff) : 3600) * 1000;
+	const localDiff = ms => -new Date(ms).getTimezoneOffset() * 60000;
+	const SAME_ZONE = localDiff(nowMs()) === PAGE_DIFF;
+	const utcDiff = ms => (SAME_ZONE ? localDiff(ms) : PAGE_DIFF);
 	function fmtTime(ms, withDate) {
-		const d = new Date(ms + utcDiff());
+		const d = new Date(ms + utcDiff(ms));
 		const t = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}:${pad(d.getUTCMilliseconds(), 3)}`;
 		return withDate ? `${pad(d.getUTCDate())}.${pad(d.getUTCMonth() + 1)}.${d.getUTCFullYear()} ${t}` : t;
 	}
@@ -82,11 +86,15 @@
 		if (!m) { return null; }
 		const [day, month, year, hour, minute, sec] = m.slice(1, 7).map(x => Number(x || 0));
 		if (hour > 23 || minute > 59 || sec > 59 || new Date(Date.UTC(year, month - 1, day)).getUTCDate() !== day || month < 1 || month > 12) { return null; }
-		return Date.UTC(year, month - 1, day, hour, minute, sec, m[7] ? Number(m[7].padEnd(3, '0')) : 0) - utcDiff();
+		const clock = Date.UTC(year, month - 1, day, hour, minute, sec, m[7] ? Number(m[7].padEnd(3, '0')) : 0);
+		return clock - utcDiff(clock - utcDiff(clock));
 	}
 	// „27.11.2026 20:15:30:250” ↔ ['27.11.2026', '20:15:30:250']
 	const splitLanding = text => { const m = String(text || '').trim().match(/^(\S+)\s+(\S+)$/); return m ? [m[1], m[2]] : ['', String(text || '').trim()]; };
-	const todayStr = (plusDays = 0) => fmtTime(nowMs() + plusDays * 86400000, true).slice(0, 10);
+	const todayStr = (plusDays = 0) => {   // dni liczone po kalendarzu, bo doba zmiany czasu ma 23 albo 25 godzin
+		const now = nowMs(), d = new Date(now + utcDiff(now) + plusDays * 86400000);
+		return `${pad(d.getUTCDate())}.${pad(d.getUTCMonth() + 1)}.${d.getUTCFullYear()}`;
+	};
 
 	// Wpisywanie skrótem: „2015” albo „20.15” → 20:15:00, „201530” → 20:15:30, „3012” albo „30.12” → 30.12 najbliższego roku.
 	// done = gracz wyszedł z okienka; w trakcie pisania zmieniamy tylko to, co jest już jednoznaczne
@@ -167,7 +175,7 @@
 				return;
 			}
 			const t = parseLanding(c.text), aim = c.target || header;
-			if (t !== null && (!aim || aim === `${target.x}|${target.y}`)) { list.push({ t, text: c.text, key: c.coords }); }
+			if (t !== null && (!aim || aim === `${target.x}|${target.y}`) && !list.some(x => x.t === t && x.key === c.coords)) { list.push({ t, text: c.text, key: c.coords }); }
 		});
 		const groups = groupAttacks(list), trains = groups.filter(g => g.length > 1);
 		const coming = groups.filter(g => lastOf(g).t > nowMs());
@@ -221,7 +229,7 @@
 		// eskorta szlachcica: { jednostka: liczba }; starsze ustawienia miały tylko escAxe / escLight
 		const saved = storageGet('ustawienia') || {};
 		const clean = e => { const out = {}; ESCORT_UNITS.forEach(n => { const c = num(e[n], 0); if (c > 0) { out[n] = c; } }); return out; };
-		s.escort = clean(s.escort && typeof s.escort === 'object' ? s.escort : { axe: num(s.escAxe, 20), light: num(s.escLight, 20) });
+		s.escort = clean(saved.escort && typeof saved.escort === 'object' ? saved.escort : { axe: num(saved.escAxe, 20), light: num(saved.escLight, 20) });
 		// do 2.4.4 rozwinięcie „własne” zerowało eskortę – takie puste ustawienie wraca do domyślnego
 		if (!saved.escortFirst && !Object.keys(s.escort).length) { s.escort = clean(DEFAULTS.escort); }
 		s.escortFirst = clean(s.escortFirst && typeof s.escortFirst === 'object' ? s.escortFirst : DEFAULTS.escortFirst);
@@ -289,7 +297,7 @@
 	// ---------- Dane z serwera gry ----------
 	async function unitSpeeds() {
 		const cached = storageGet('predkosci');
-		if (cached && cached.snob) { return cached; }
+		if (cached && game_data.units.every(n => n === 'militia' || cached[n] > 0)) { return cached; }
 		const xml = await $.get('/interface.php?func=get_unit_info');
 		const speeds = {};
 		$(xml).find('config').children().each(function () {
@@ -307,7 +315,7 @@
 		const html = await $.get(`/game.php?village=${game_data.village.id}${t}&screen=overview_villages&mode=units&type=complete&group=${encodeURIComponent(group)}&page=-1`);
 		const doc = $('<div>').append($.parseHTML(html));
 		const table = doc.find('#units_table');
-		if (!table.length) { throw tx('nie odczytałem Przeglądu wojsk (wymaga Konta Premium).', 'could not read the troops overview (Premium Account required).'); }
+		if (!table.length) { throw tx('nie odczytałem Przeglądu wojsk.', 'could not read the troops overview.'); }
 		const cols = table.find('thead th img').map(function () {
 			return (String($(this).attr('src') || '').match(/unit_(\w+)\./) || [])[1] || null;
 		}).get();
@@ -475,7 +483,7 @@
 			`<label class="pk-unit" title="${UNIT_NAME[n]}"><input type="checkbox" class="${NS}_unit" value="${n}" ${offUnitsOf(s).includes(n) ? 'checked' : ''}><img src="${image_base}unit/unit_${n}.webp" alt="${LABEL[n]}"></label>`).join('');
 		const presets = [['off', tx('ofensywne', 'offensive')], ['deff', tx('defensywne', 'defensive')], ['all', tx('wszystkie', 'all')],
 			['own1', tx('własne 1', 'custom 1')], ['own2', tx('własne 2', 'custom 2')]].map(([v, name]) =>
-			`<label class="pk-preset" title="${v.startsWith('own') ? tx('zapamiętuje zaznaczone wojska', 'remembers the selected troops') : ''}"><input type="radio" name="${NS}_preset" value="${v}" ${s.preset === v ? 'checked' : ''}><span>${name}</span></label>`).join('');
+			`<label class="pk-preset" title="${v.startsWith('own') ? tx('zapamiętuje zaznaczone wojska', 'remembers the selected troops') : ''}"><input type="radio" name="${NS}_preset" value="${v}" ${s.preset === v ? 'checked' : ''}><span>${name}</span></label>`).join(' ');
 		const groupOpts = (groups.length ? groups : [{ id: '0', name: tx('wszystkie', 'all') }]).map(g =>
 			`<option value="${esc(g.id)}" ${String(g.id) === String(s.group) ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
 		const incomings = pageIncomingsHtml();
@@ -498,7 +506,7 @@
 						<textarea id="${NS}_incomings" rows="2" style="width:98%;margin-top:4px;${incomings ? 'display:none' : ''}" placeholder="${tx('albo wklej tu ataki z Przybywających lub prośbę o wsparcie', 'or paste attacks from Incoming or a support request')}"></textarea></span></td></tr>
 					<tr class="pk-atakonly"><td>${tx('Szlachcice', 'Nobles')}</td><td><img src="${image_base}unit/unit_snob.webp" alt="" style="vertical-align:middle"> ${tx('z każdej wioski', 'from each village')}: <input type="text" id="${NS}_nobles" value="${s.nobles}" style="width:25px">
 						${[0, 1, 2, 3, 4, 5].map(k => `<a href="#" class="pk-btn ${NS}_nq" data-n="${k}">${k ? k : tx('sam off', 'nuke only')}</a>`).join(' ')}
-						<span id="${NS}_reservebox" style="${reserveShown(s) ? '' : 'display:none'}"><br>${tx('zostaw eskortę dla', 'keep escort for')} <input type="text" id="${NS}_reserve" value="${s.reserve}" style="width:25px"> ${tx('szlachciców', 'nobles')}
+						<span id="${NS}_reservebox" style="${reserveShown(s) ? '' : 'display:none'}"><br>${tx('zostaw eskortę dla szlachciców:', 'keep escort for nobles:')} <input type="text" id="${NS}_reserve" value="${s.reserve}" style="width:25px">
 						${[0, 1, 2, 3, 4, 5].map(k => `<a href="#" class="pk-btn ${NS}_rq" data-n="${k}">${k}</a>`).join(' ')}
 						</span>
 						${escortInputs(s, 'first')}${escortInputs(s, 'next')}</td></tr>
@@ -520,7 +528,7 @@
 			const date = state.dateManual && typed ? typed : autoDate(time);
 			if (date !== String(dateBox.val()).trim() && document.activeElement !== dateBox[0]) { dateBox.val(date); }
 			state.ldate = date;
-			return `${date} ${time}`;
+			return `${date.replace(/\s+/g, '')} ${time.replace(/\s+/g, '')}`;
 		};
 		const setInfo = text => { state.info = text; $(`#${NS}_fetchinfo`).html(infoHtml(text)); };
 		const checkedUnits = () => $(`.${NS}_unit`).filter(function () { return this.checked; }).map(function () { return this.value; }).get();
@@ -570,7 +578,7 @@
 				const day = !state.s.landing && state.dateManual ? state.ldate : '';   // dzień wybrany, zanim gracz wpisał godzinę
 				syncDate(state, next); state.info = '';
 				if (day && !next.landing) { state.ldate = day; state.dateManual = true; }
-				if (next.mode === 'klin') { next = fillTrain(state, next); }
+				if (next.mode === 'klin') { next = fillTrain(state, Object.assign({}, next, { klinFor: state.target.id })); }
 			}
 			if (!modeChanged && JSON.stringify(next) === state.last) { return; }   // samo wyjście z pola: nie odświeżaj, bo przepadłoby kliknięcie w atak
 			state.s = next; state.last = JSON.stringify(next); storageSet('ustawienia', state.s);
@@ -654,10 +662,11 @@
 				Object.assign(state, data, { message: '' });
 			} catch (ex) {
 				if (request !== state.request) { return; }
-				state.message = `<p style="color:#b00"><b>${esc(typeof ex === 'string' ? ex : failed)}</b></p>`;
+				state.message = `<p style="color:#b00"><b>${esc(typeof ex === 'string' ? ex : failed)}</b> <a href="#" id="${NS}_retry">[${tx('spróbuj ponownie', 'try again')}]</a></p>`;
 			}
 			draw(state);
 		});
+		$('#' + NS).on('click', `#${NS}_retry`, e => { e.preventDefault(); $(`#${NS}_group`).trigger('change'); });
 		$('#' + NS).on('click', `#${NS}_bb`, function (e) {
 			e.preventDefault();
 			const box = $(`#${NS}_bbbox`).show().find('textarea');
@@ -685,9 +694,9 @@
 	}).join('');
 	// otwarte ataki (dla celu, godziny i trybu) – pamiętane, bo klik otwiera Plac i strona z listą znika
 	const openedKey = state => `${state.target.id}_${parseLanding(state.s.landing)}_${state.s.mode}`;
-	const openedList = state => (storageGet('otwarte') || {})[openedKey(state)] || [];
+	const openedList = state => [].concat((storageGet('otwarte') || {})[openedKey(state)] || []);
 	function markOpened(state, id) {
-		const all = storageGet('otwarte') || {}, key = openedKey(state), list = all[key] || [];
+		const all = storageGet('otwarte') || {}, key = openedKey(state), list = openedList(state);
 		delete all[key];
 		const last = Object.entries(all).slice(-9);   // pamiętaj 10 ostatnich planów
 		storageSet('otwarte', Object.fromEntries([...last, [key, list.includes(id) ? list : [...list, id]]]));
@@ -763,24 +772,30 @@
 		tick();
 	}
 
-	// odliczanie: jedna pętla na stronę, tylko wyświetla czas
+	// odliczanie: jedna pętla na stronę, tylko wyświetla czas; wiersze z zapasem ponad minuty raz na sekundę, bliskie co 0,1 s
 	function tick() {
-		const now = nowMs();
+		const now = nowMs(), second = Math.floor(now / 1000), all = second !== tick.second;
+		let removed = false;
+		tick.second = second;
 		$(`#${NS}_clock`).text(noMs(fmtTime(now)));
 		$(`#${NS} .pk-cmd`).each(function () {
-			const left = Number($(this).data('send')) - now;
+			const left = Number(this.dataset.send) - now;
+			if (!all && left > 60000 && this.dataset.shown) { return; }
+			this.dataset.shown = '1';
 			if (left < -60000) {   // spóźnione znikają po minucie
+				removed = true;
 				$(this).closest('tr').remove();
 				$(`#${NS} .pk-count`).text($(`#${NS} .pk-cmd`).length);
 				return;
 			}
 			$(this).closest('tr').find('.pk-cd').text(fmtLeft(left)).toggleClass('pk-soon', left > 0 && left < 10000).toggleClass('pk-late', left < 0);
 		});
+		return removed && !$(`#${NS} .pk-cmd`).length;   // zniknął ostatni wiersz
 	}
 	function startClock(state) {
 		let day = todayStr();
 		if (window[NS + '_timer']) { clearInterval(window[NS + '_timer']); }
-		window[NS + '_timer'] = setInterval(() => { if (!$('#' + NS).length) { clearInterval(window[NS + '_timer']); return; } tick(); if (day !== todayStr()) { day = todayStr(); markButtons(state.s); } }, 100);
+		window[NS + '_timer'] = setInterval(() => { if (!$('#' + NS).length) { clearInterval(window[NS + '_timer']); return; } if (tick()) { draw(state); } if (day !== todayStr()) { day = todayStr(); markButtons(state.s); } }, 100);
 	}
 
 	// ---------- Start ----------

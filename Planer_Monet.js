@@ -1,5 +1,5 @@
 /*
- * Planer Monet v1.9.7
+ * Planer Monet v1.9.8
  * Autor: Mavionis
  *
  * Przegląd > Budynki: uruchom skrypt. (Na innym ekranie przenosi do Przeglądu > Budynki ze wszystkimi wioskami.)
@@ -20,7 +20,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer Monet', 'Coin Planner (Planer Monet)');
-	const VERSION = 'v1.9.7';
+	const VERSION = 'v1.9.8';
 	const NS = 'PlanerMonet';
 	const PALACE_REQ = { main: 20, smith: 20, market: 10 };
 	const REQ_NAMES = tx({ main: 'Ratusz', smith: 'Kuźnia', market: 'Rynek' }, { main: 'Headquarters', smith: 'Smithy', market: 'Market' });
@@ -72,21 +72,24 @@
 		// „7 12 101-106 Wioska 020”: numery można rozdzielić też spacją, chyba że tak nazywa się wioska
 		const isName = p => villages.some(v => v.name.toLowerCase() === p.toLowerCase());
 		const parts = rest.split(/[,;\n]+/).map(p => p.trim()).filter(Boolean).flatMap(p => {
-			const m = !isName(p) && p.replace(/(\d)\s*[-–]\s*(?=\d)/g, '$1-').match(/^((?:\d+(?:-\d+)?(?:\s+|$))+)(.*)$/);
+			const m = !isName(p) && p.replace(/(\d)\s*[-–—]\s*(?=\d)/g, '$1-').match(/^((?:\d+(?:-\d+)?(?:\s+|$))+)(.*)$/);
 			return m ? m[1].trim().split(/\s+/).concat(m[2].trim() || []) : [p];
 		});
 		const ranges = [], names = [];
 		parts.forEach(p => {
-			const m = p.match(/^(\d+)\s*[-–]\s*(\d+)$/);
+			const m = p.match(/^(\d+)\s*[-–—]\s*(\d+)$/);
 			if (isName(p)) { names.push(p.toLowerCase()); }
 			else if (m) { ranges.push([Number(m[1]), Number(m[2])].sort((a, b) => a - b)); }
 			else if (/^\d+$/.test(p)) { ranges.push([Number(p), Number(p)]); }
 			else { names.push(p.toLowerCase()); }
 		});
-		return v => {
-			const n = (v.name.match(/(\d+)\s*$/) || [])[1];
-			return coords.has(`${v.x}|${v.y}`) || names.includes(v.name.toLowerCase()) || (n !== undefined && ranges.some(([a, b]) => Number(n) >= a && Number(n) <= b));
-		};
+		const endNumber = v => Number((v.name.match(/(\d+)\s*$/) || [])[1] || NaN);
+		const inRange = (v, [a, b]) => endNumber(v) >= a && endNumber(v) <= b;
+		const matcher = v => coords.has(`${v.x}|${v.y}`) || names.includes(v.name.toLowerCase()) || ranges.some(range => inRange(v, range));
+		// wpisy, które nie pasują do żadnej wioski: gracz ma to zobaczyć, a nie myśleć, że wioska jest pominięta
+		matcher.unknown = [...coords].filter(c => !villages.some(v => `${v.x}|${v.y}` === c))
+			.concat(names.filter(name => !isName(name)), ranges.filter(range => !villages.some(v => inRange(v, range))).map(([a, b]) => (a === b ? a : `${a}-${b}`)));
+		return matcher;
 	}
 
 	// ---------- Wioski z Przeglądu > Budynki ----------
@@ -153,11 +156,12 @@
 		const count = new Int32Array(size), weight = new Float64Array(size).fill(1), moved = new Int32Array(cost.length);
 		// gain[p]: ile (ważonych) wiosek bez Pałacu obejmie p; loss[p]: ile zostałoby bez Pałacu, gdyby p zdjąć
 		const gain = Float64Array.from(covers, list => list.length), loss = new Float64Array(cost.length);
+		let work = 0;
 		const used = new Set(), open = new Set(Array.from({ length: size }, (_, v) => v));
 		const only = v => near[v].find(p => used.has(p));
 		const add = p => {
 			covers[p].forEach(v => {
-				if (count[v] === 0) { open.delete(v); near[v].forEach(q => { gain[q] -= weight[v]; }); loss[p] += weight[v]; }
+				if (count[v] === 0) { open.delete(v); work += near[v].length; near[v].forEach(q => { gain[q] -= weight[v]; }); loss[p] += weight[v]; }
 				else if (count[v] === 1) { loss[only(v)] -= weight[v]; }
 				count[v]++;
 			});
@@ -167,7 +171,7 @@
 			used.delete(p); loss[p] = 0;
 			covers[p].forEach(v => {
 				count[v]--;
-				if (count[v] === 0) { open.add(v); near[v].forEach(q => { gain[q] += weight[v]; }); }
+				if (count[v] === 0) { open.add(v); work += near[v].length; near[v].forEach(q => { gain[q] += weight[v]; }); }
 				else if (count[v] === 1) { loss[only(v)] += weight[v]; }
 			});
 		};
@@ -177,7 +181,8 @@
 		while (open.size) { add(top(cost.map((_, p) => p).filter(p => !used.has(p)), p => gain[p])); }
 		let best = [...used];
 		// ulepszanie: zdejmij najmniej potrzebny Pałac i dołóż inny tam, gdzie brakuje; wioski, które często zostają bez Pałacu, ważą więcej
-		for (let step = 1; step <= 12000 && used.size > 1; step++) {
+		// (najwyżej 12000 kroków; przy setkach Pałaców w zasięgu mniej, żeby strona nie stanęła – wynik nie zależy od szybkości komputera)
+		for (let step = 1; step <= 12000 && work < 2e8 && used.size > 1; step++) {
 			if (!open.size) {
 				if (used.size < best.length) { best = [...used]; }
 				const p = top(used, q => -loss[q]); remove(p); moved[p] = step; continue;
@@ -187,7 +192,7 @@
 			const free = [...open].sort((x, y) => x - y), v = free[Math.floor(pseudo(step) * free.length)];
 			const other = near[v].filter(q => q !== out && !used.has(q)), p = other.length ? top(other, q => gain[q]) : out;
 			add(p); moved[p] = step;
-			open.forEach(u => { weight[u]++; near[u].forEach(q => { gain[q]++; }); });
+			open.forEach(u => { weight[u]++; work += near[u].length; near[u].forEach(q => { gain[q]++; }); });
 		}
 		return !open.size && used.size < best.length ? [...used] : best;
 	}
@@ -255,21 +260,21 @@
 	}
 
 	// Co da dołożenie Pałacu w wiosce c: średnia trasa i ile wiosek będzie tam wysyłać.
-	// routes = wioski wysyłające: { v, d: trasa teraz (Infinity = za daleko), to: id Pałacu }
+	// routes = wioski wysyłające: { v, d: trasa teraz (Infinity = za daleko) }
 	function withPalace(routes, c, far) {
 		let sum = 0, senders = 0, takes = 0;
 		routes.forEach(r => {
 			if (r.v.id === c.id) { return; }
 			const d = dist(r.v, c);
 			if (r.d === Infinity && d > far + 1e-9) { return; }   // nadal za daleko
-			if (d < r.d - 1e-9 || (Math.abs(d - r.d) < 1e-9 && c.id < r.to)) { takes++; }
+			if (d < r.d - 1e-9) { takes++; }
 			sum += Math.min(d, r.d); senders++;
 		});
 		return { avg: senders ? sum / senders : 0, takes };
 	}
 	// Najlepsze miejsca na nowy Pałac: najpierw te, dzięki którym najmniej wiosek zostaje za daleko (outside), potem najkrótsze trasy
 	function newPalacePlaces(routes, outside, active, palaces, far, worthIt = () => true) {
-		const all = routes.concat(outside.map(v => ({ v, d: Infinity, to: Infinity })));
+		const all = routes.concat(outside.map(v => ({ v, d: Infinity })));
 		return active.concat(outside).filter(v => !v.palace && !v.queuedPalace && !palaces.includes(v)).map(c => {
 			const missing = Object.keys(PALACE_REQ).filter(k => c[k] < PALACE_REQ[k]).map(k => `${REQ_NAMES[k]} ${c[k]}/${PALACE_REQ[k]}`);
 			return Object.assign({ c, left: outside.filter(v => v !== c && dist(v, c) > far + 1e-9).length, missing }, withPalace(all, c, far));
@@ -300,7 +305,7 @@
 		const ranking = now.groups.map(g => Object.assign(g, { store: groupStorage(g), far: g.senders.reduce((m, x) => Math.max(m, x.d), 0) }))
 			.sort((a, b) => b.store - a.store || b.senders.length - a.senders.length || a.palace.id - b.palace.id);
 		// gdzie nowy Pałac: miejsca, które pomogą wioskom „za daleko”, albo o ponad 5% lepsze niż każdy wolny Pałac
-		const routes = now.groups.flatMap(g => g.senders.map(x => ({ v: x.v, d: x.d, to: g.palace.id })));
+		const routes = now.groups.flatMap(g => g.senders.map(x => ({ v: x.v, d: x.d })));
 		const bestResting = Math.min(Infinity, ...resting.map(p => withPalace(routes, p, s.far).avg));
 		const candidates = newPalacePlaces(routes, tooFar, active, palaces, s.far, x => x.left < tooFar.length || x.avg < bestResting * 0.95);
 		return { active, tooFar, palaces, resting, now, ranking, candidates };
@@ -310,7 +315,7 @@
 	function render(s, villages) {
 		$('#' + NS).remove();
 		if (!$('#' + NS + '_css').length) {
-			$('head').append(`<style id="${NS}_css">#${NS} label{display:inline;margin:0;white-space:nowrap}#${NS} input[type=text]{vertical-align:middle}
+			$('head').append(`<style id="${NS}_css">#${NS} label{display:inline;margin:0;white-space:nowrap}#${NS} [data-by] label{white-space:normal}#${NS} input[type=text]{vertical-align:middle}
 				#${NS} input[type=checkbox]{vertical-align:middle;margin:0 3px 0 0}#${NS} small{color:#5a4a2a}#${NS} td.num{text-align:right;white-space:nowrap}</style>`);
 		}
 		$($('#content_value').length ? '#content_value' : '#mobileContent').first().prepend(`
@@ -344,7 +349,8 @@
 			storageSet('ustawienia', cur);
 			try { 
 				plan = analyse(villages, Object.assign({}, cur, { max: byMax() ? max : null }));
-				$(`#${NS}_out`).html(results(plan, cur));
+				const unknown = nameMatcher(cur.skip, villages).unknown;
+				$(`#${NS}_out`).html((unknown.length ? `<p style="color:#b00;margin:6px 0 0 0">${tx('Nie znaleziono wioski', 'Village not found')}: ${esc(unknown.join(', '))}</p>` : '') + results(plan, cur));
 			}
 			catch (ex) { $(`#${NS}_out`).html(`<p style="color:#b00"><b>${esc(typeof ex === 'string' ? ex : tx('Błąd obliczeń.', 'Calculation error.'))}</b></p>`); if (typeof ex !== 'string') { console.error(NAME, ex); } }
 		};
