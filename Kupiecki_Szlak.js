@@ -1,5 +1,5 @@
 /*
- * Kupiecki Szlak v3.4.4
+ * Kupiecki Szlak v3.4.5
  * Autor: Mavionis
  *
  * KROK 1 – Przeglądy > Produkcja: uruchom skrypt, ustaw i kliknij „Opracuj plan”.
@@ -31,7 +31,7 @@
 	}
 
 	const NAME = tx('Kupiecki Szlak', 'Merchant Route (Kupiecki Szlak)');
-	const VERSION = 'v3.4.4';
+	const VERSION = 'v3.4.5';
 	const NS = 'Zbieracz_Surowcow'; // wewnętrzny klucz zapisu – bez zmian, żeby ustawienia graczy się nie skasowały
 	const MERCHANT_CAPACITY = 1000;
 	const PLAN_TTL = 30 * 60 * 1000;
@@ -40,7 +40,7 @@
 
 	const DEFAULTS = {
 		// 1. Dawcy
-		useDonors: true,             // false – bez dawców, tylko wyrównywanie nadwyżek między wioskami
+		useDonors: false,             // false – bez dawców, tylko wyrównywanie nadwyżek między wioskami
 		donorByStorage: true,        // kryterium: pojemność spichlerza
 		donorMinCapacity: 400000,    //   od tej pojemności (400 000 = poziom 30)
 		donorByPoints: false,        // kryterium: punkty wioski
