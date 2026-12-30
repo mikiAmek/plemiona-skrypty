@@ -1,5 +1,5 @@
 /*
- * Równe Zbieractwo v2.7.6
+ * Równe Zbieractwo v2.7.8
  * Autor: Mavionis
  *
  * Plac > Zbieractwo masowe: uruchom skrypt. Pojawi się panel z ustawieniami.
@@ -33,7 +33,7 @@
 	}
 
 	const NAME = tx('Równe Zbieractwo', 'Equal Scavenging (Równe Zbieractwo)');
-	const VERSION = 'v2.7.6';
+	const VERSION = 'v2.7.8';
 	const NS = 'RowneZbieractwo';
 	const LATE_MARGIN = 10;             // s od wypełnienia do kliknięcia „Wyślij” (tryb Uzupełnij)
 	const EVEN = 180;                   // o tyle sekund najwyżej różnią się powroty poziomów w jednym zestawie
@@ -80,14 +80,6 @@
 		(game_data.player.sitter && game_data.player.sitter !== '0') ? '&t=' + game_data.player.id : '';
 
 	const fmtHours = h => { const m = Math.round(h * 60); return Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0'); };
-	// Czas w formacie g:mm, np. 1:35 albo 1.35 (samo „2” = 2:00); puste → 0, błędne i dłuższe niż doba → NaN
-	const parseHours = raw => {
-		raw = String(raw ?? '').trim();
-		if (raw === '') { return 0; }
-		const hm = raw.match(/^(\d{1,2})(?:[:.,]([0-5]\d))?$/);
-		const h = hm ? Number(hm[1]) + Number(hm[2] || 0) / 60 : NaN;
-		return h <= 24 ? h : NaN;
-	};
 	const storageKey = key => NS + '_' + game_data.player.id + '_' + key;
 	function storageGet(key) {
 		try { return JSON.parse(localStorage.getItem(storageKey(key))); } catch (e) { return null; }
@@ -409,7 +401,7 @@
 					`Nothing can be filled up. The most selected troops free in one village: ${fmt(homePop)} population, and the latest allowed return is in ${fmtTime(longest)}. A squad of at least 10 population does not fit in that time.`);
 			}
 		} else if (settings.mode === 'time') {
-			if (settings.hoursValid === false) { throw tx('Nieprawidłowy czas. Wpisz godziny i minuty, np. 1:35 (najwyżej 24:00).', 'Invalid time. Enter hours and minutes, e.g. 1:35 (24:00 at most).'); }
+			if (settings.hoursValid === false) { throw tx('Nieprawidłowy czas. Wpisz liczbę godzin i minut, razem najwyżej 24 godziny.', 'Invalid time. Enter the number of hours and minutes, 24 hours at most.'); }
 			limit = settings.hours * 3600;
 			const got = await search(active, limit);
 			best = got.found;
@@ -422,7 +414,7 @@
 			}
 		} else {
 			const lo = settings.rangeOn ? settings.rangeMin : 0, hi = settings.rangeOn ? settings.rangeMax : 0;
-			if (Number.isNaN(lo) || Number.isNaN(hi)) { throw tx('Nieprawidłowy zakres czasu. Wpisz np. 1:00 i 2:30 (puste pole = bez ograniczenia).', 'Invalid time range. Enter e.g. 1:00 and 2:30 (empty = no limit).'); }
+			if (Number.isNaN(lo) || Number.isNaN(hi)) { throw tx('Nieprawidłowy zakres czasu. Wpisz liczbę godzin i minut, razem najwyżej 24 godziny.', 'Invalid time range. Enter the number of hours and minutes, 24 hours at most.'); }
 			if (lo && hi && lo > hi) { throw tx('Zakres czasu: „od” jest większe niż „do”.', 'Time range: “from” is greater than “to”.'); }
 			const range = lo || hi ? [lo * 3600, hi ? hi * 3600 : Infinity] : null;
 			if (range) { limit = range[1]; }
@@ -576,6 +568,13 @@
 	function unitIcon(u) {
 		return `<img src="${image_base}unit/unit_${u}.png" style="vertical-align:middle">`;
 	}
+	// Czas z pól godzin i minut, w godzinach; oba puste → 0, błędny albo dłuższy niż doba → NaN
+	function readTime(id) {
+		const parts = ['h', 'm'].map(p => String($(`#${NS}_${id}_${p}`).val() ?? '').trim());
+		const time = parts.every(x => /^\d*$/.test(x)) ? (Number(parts[0]) * 60 + Number(parts[1])) / 60 : NaN;
+		return time <= 24 ? time : NaN;
+	}
+
 	function readPanel() {
 		const s = JSON.parse(JSON.stringify(DEFAULTS));
 		for (const u of SCAV_UNITS) {
@@ -587,12 +586,12 @@
 		const mode = $(`input[name=${NS}_mode]:checked`).val() || 'best';
 		s.rangeOn = mode === 'range';
 		s.mode = s.rangeOn ? 'best' : mode;
-		const hours = parseHours($(`#${NS}_hours`).val());
+		const hours = readTime('hours');
 		s.hours = hours > 0 ? hours : DEFAULTS.hours;
 		s.hoursValid = hours > 0;
 		// zakres czasu powrotu w trybie Optymalnie (puste pole = bez ograniczenia)
-		s.rangeMin = parseHours($(`#${NS}_rmin`).val());
-		s.rangeMax = parseHours($(`#${NS}_rmax`).val());
+		s.rangeMin = readTime('rmin');
+		s.rangeMax = readTime('rmax');
 		const tol = Number(String($(`#${NS}_tol`).val() ?? '').replace(',', '.'));
 		s.tolMin = tol >= 0 && tol <= 1440 ? tol : DEFAULTS.tolMin;
 		return s;
@@ -607,7 +606,12 @@
 		// „Optymalnie” ma dwie linie: bez ograniczeń (best) i z zakresem czasu (range)
 		const chosen = settings.mode === 'best' && settings.rangeOn ? 'range' : settings.mode;
 		const modeBox = (value, name) => `<label><input type="radio" name="${NS}_mode" value="${value}" ${chosen === value ? 'checked' : ''}> <b>${name}</b></label>`;
-		const timeBox = (id, hours, name) => `<input type="text" id="${NS}_${id}" value="${hours ? fmtHours(hours) : ''}" placeholder="${tx('g:mm', 'h:mm')}" aria-label="${name}" style="width:45px">`;
+		// czas zawsze w dwóch polach: godziny i minuty; brak ograniczenia (0) = oba puste
+		const timeBox = (id, hours, name) => {
+			const total = Math.round(hours * 60);
+			const box = (part, value, unit, label) => `<input type="text" inputmode="numeric" maxlength="4" id="${NS}_${id}_${part}" value="${total ? value : ''}" aria-label="${name}, ${label}" style="width:28px"> ${unit}`;
+			return `<span style="white-space:nowrap">${box('h', Math.floor(total / 60), tx('godz.', 'h'), tx('godziny', 'hours'))} ${box('m', total % 60, 'min', tx('minuty', 'minutes'))}</span>`;
+		};
 
 		// gra ustawia etykietom display:block – w panelu mają być w jednej linii z polem
 		if (!$('#' + NS + '_style').length) {
@@ -667,7 +671,7 @@
 					<tr><td class="name">${tx('Poziomy', 'Levels')}</td><td>${levelBoxes}</td></tr>
 					<tr><td class="name" style="vertical-align:top;line-height:26px">${tx('Powrót', 'Return')}</td><td>
 						<div class="mode">${modeBox('best', tx('Optymalnie', 'Best'))} ${tx('bez ograniczeń', 'no limit')}</div>
-						<div class="mode">${modeBox('range', tx('Optymalnie', 'Best'))} <span style="white-space:nowrap">${tx('od', 'from')} ${timeBox('rmin', settings.rangeMin, tx('Powrót od', 'Return from'))} ${tx('do', 'to')} ${timeBox('rmax', settings.rangeMax, tx('Powrót do', 'Return to'))}</span></div>
+						<div class="mode">${modeBox('range', tx('Optymalnie', 'Best'))} <span style="white-space:nowrap">${tx('od', 'from')} ${timeBox('rmin', settings.rangeMin, tx('Powrót od', 'Return from'))}</span> <span style="white-space:nowrap">${tx('do', 'to')} ${timeBox('rmax', settings.rangeMax, tx('Powrót do', 'Return to'))}</span></div>
 						<div class="mode">${modeBox('time', tx('Wróć za', 'Return in'))} ${timeBox('hours', settings.hours, tx('Wróć za', 'Return in'))} ${tx('najpóźniej', 'at the latest')}</div>
 						<div class="mode">${modeBox('fill', tx('Uzupełnij', 'Fill up'))} ${tx('wolne poziomy, powrót najwyżej', 'free levels, return at most')}
 							<span style="white-space:nowrap"><input type="text" id="${NS}_tol" value="${settings.tolMin}" aria-label="${tx('Ile minut później', 'Minutes later')}" style="width:35px"> ${tx('min po już wysłanych', 'min after those already sent')}</span></div>
@@ -691,8 +695,8 @@
 		};
 		// wpisanie liczby od razu włącza tryb, do którego należy pole
 		const pick = (name, value) => $(`input[name=${NS}_${name}][value=${value}]`).prop('checked', true);
-		$('#' + NS).on('input', `#${NS}_rmin, #${NS}_rmax`, () => { pick('mode', 'range'); });
-		$('#' + NS).on('input', `#${NS}_hours`, () => { pick('mode', 'time'); });
+		$('#' + NS).on('input', `[id^=${NS}_rmin], [id^=${NS}_rmax]`, () => { pick('mode', 'range'); });
+		$('#' + NS).on('input', `[id^=${NS}_hours]`, () => { pick('mode', 'time'); });
 		$('#' + NS).on('input', `#${NS}_tol`, () => { pick('mode', 'fill'); });
 		$('#' + NS).on('input change', 'input', update);
 		$('#' + NS + '_toggle').on('click', e => { e.preventDefault(); showSettings($('#' + NS + '_settings').is(':hidden')); })
@@ -767,6 +771,18 @@
 			: `${tx('Następnie', 'Next')}: <b>${nextText}</b>`);
 	}
 
+	// Po kliknięciu „Wyślij” sprawdza przez chwilę, czy gra przyjęła oddziały, i zmienia podpowiedź; nic nie klika
+	function showSent(tries) {
+		const plan = loadPlan(), last = plan && plan.filled && plan.steps[plan.at];
+		if (!last || last.page !== currentPage()) { return; }
+		const level = plan.templates[last.tpl].optionId, next = plan.steps[plan.at + 1];
+		if (wasSent(level, last.ids) && !stillTicked(level)) {
+			$('#' + NS + '_progress').html(`<b>${tx('Wysłane.', 'Sent.')}</b> ` + (next
+				? `${tx('Kliknij „Następny krok”', 'Click “Next step”')}: ${stepText(plan, next)}.`
+				: tx('To był ostatni krok planu.', 'That was the last step of the plan.')));
+		} else if (tries > 0) { setTimeout(() => showSent(tries - 1), 500); }
+	}
+
 	// Jeden krok naraz – skrót, „Następny krok” i przycisk pod „Wyślij” nie mogą wypełniać jednocześnie
 	async function runStep() {
 		if (window[NS + '_busy']) { return; }
@@ -838,7 +854,8 @@
 		if (sendRow.length && !$('#' + NS + '_next2').length) {
 			sendRow.after(`<div style="margin:6px 0;text-align:right"><input type="button" class="btn" id="${NS}_next2" value="${NAME}: ${tx('następny krok', 'next step')}"></div>`);
 		}
-		$(document).off('click.' + NS).on('click.' + NS, `#${NS}_next, #${NS}_next2`, runStep);
+		$(document).off('click.' + NS).on('click.' + NS, `#${NS}_next, #${NS}_next2`, runStep)
+			.on('click.' + NS, '#scavenge_mass_screen .send-row', () => showSent(8));
 
 		const plan = loadPlan();
 		if (plan) {
