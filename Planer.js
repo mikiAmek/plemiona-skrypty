@@ -1,5 +1,5 @@
 /*
- * Planer v2.10.3
+ * Planer v2.10.4
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -31,7 +31,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer', 'Attack Planner (Planer)');
-	const VERSION = 'v2.10.3';
+	const VERSION = 'v2.10.4';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 	const TROOPS = UNITS.filter(n => n !== 'snob');   // szlachciców ustawia osobne pole z liczbą
@@ -246,17 +246,21 @@
 	}
 
 	// Atak i Klin mają osobne wojska i godzinę; godzina klina dotyczy tylko wioski, dla której ją wybrano (klinFor).
-	// Za pierwszym razem Klin zaczyna od defensywnych, Atak od ofensywnych.
+	// Klin zawsze zaczyna od defensywnych, Atak od ofensywnych; „wszystkie” i własny wybór zostają zapamiętane.
+	const startPreset = (mode, preset) => (mode === 'klin' && preset === 'off' ? 'deff' : mode === 'atak' && preset === 'deff' ? 'off' : preset);
 	function switchMode(s, mode, targetId) {
 		if (s.mode === mode) { return s; }
 		const byMode = Object.assign({}, s.byMode, { [s.mode]: { preset: s.preset, offUnits: s.offUnits, landing: s.landing, dayPicked: s.dayPicked, fromTrain: s.fromTrain } });
 		const t = byMode[mode] || { preset: mode === 'klin' ? 'deff' : 'off', offUnits: s.offUnits, landing: '' };
-		return freshLanding(Object.assign({}, s, { mode, byMode, preset: t.preset, offUnits: t.offUnits, landing: t.landing || '', dayPicked: !!t.dayPicked, fromTrain: !!t.fromTrain }), targetId);
+		return freshLanding(Object.assign({}, s, { mode, byMode, preset: startPreset(mode, t.preset), offUnits: t.offUnits, landing: t.landing || '', dayPicked: !!t.dayPicked, fromTrain: !!t.fromTrain }), targetId);
 	}
 	// zapamiętana godzina: w Klinie tylko dla tej samej wioski i gdy jeszcze nie minęła; w Ataku miniona → ta sama godzina dziś albo jutro
 	function freshLanding(s, targetId) {
 		const [, time] = splitLanding(s.landing), past = !(parseLanding(s.landing) > nowMs());
-		if (s.mode === 'klin') { return past || s.klinFor !== targetId ? Object.assign({}, s, { landing: '', dayPicked: false, fromTrain: false }) : s; }
+		if (s.mode === 'klin') {
+			const other = s.klinFor !== targetId, preset = other ? startPreset('klin', s.preset) : s.preset;
+			return past || other ? Object.assign({}, s, { preset, landing: '', dayPicked: false, fromTrain: false }) : s;
+		}
 		return time && past ? Object.assign({}, s, { landing: `${autoDate(time)} ${time}`, dayPicked: false }) : s;
 	}
 	// data, gdy gracz jej nie wpisał: dzisiaj, a jeśli godzina już minęła – jutro
@@ -317,7 +321,7 @@
 		const table = doc.find('#units_table');
 		if (!table.length) { throw tx('nie odczytałem Przeglądu wojsk.', 'could not read the troops overview.'); }
 		const cols = table.find('thead th img').map(function () {
-			return (String($(this).attr('src') || '').match(/unit_(\w+)\./) || [])[1] || null;
+			return (String($(this).attr('src') || '').match(/unit_([a-z]+)/) || [])[1] || null;   // także „unit_ram@2x.webp” w aplikacji na telefonie
 		}).get();
 		const villages = [];
 		table.find('tbody').each(function () {
