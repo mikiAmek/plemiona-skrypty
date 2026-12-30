@@ -1,27 +1,24 @@
 /*
- * Kupiecki Szlak v3.3.2
+ * Kupiecki Szlak v3.4.3
  * Autor: Mavionis
  *
- * KROK 1 – Przeglądy > Produkcja: uruchom skrypt. Pojawi się panel z ustawieniami.
- *          (Uruchomiony na innym ekranie bez planu – przenosi do Przeglądy > Produkcja.)
- *          Skrypt sprawdza wszystkie wioski z aktywnej grupy i opracowuje plan:
- *          wioski-dawcy (wybrane wg pojemności spichlerza lub punktów) oddają surowce,
- *          a surowce trafiają do wybranej wioski albo do pozostałych wiosek. Możliwe jest też
- *          samo wyrównywanie surowców między wioskami (bez dawców).
+ * KROK 1 – Przeglądy > Produkcja: uruchom skrypt, ustaw i kliknij „Opracuj plan”.
+ *          (Na innym ekranie bez planu przenosi do Przeglądy > Produkcja ze wszystkimi wioskami.)
+ *          Surowce idą z wiosek z nadmiarem albo od wybranych dawców do wiosek z brakiem lub do jednej wioski.
  * KROK 2 – „Wykonaj plan” przenosi na Rynek > Wezwij. Kliknij skrypt – wypełni formularz,
- *          wezwanie wysyłasz SAM przyciskiem „Poproś o surowce”. Kolejne wezwanie: kliknij skrypt
- *          (wczyta i wypełni formularz następnej wioski) i znów „Poproś o surowce”.
+ *          a wezwanie wysyłasz SAM przyciskiem „Poproś o surowce”. Kliknij skrypt znowu – wypełni następne.
  *
- * Skrypt nigdy sam nie wysyła wezwań (1 kliknięcie = 1 akcja).
- * Plan jest ważny 30 minut.
- *
- * Ustawienia z panelu są zapamiętywane w przeglądarce (localStorage) od razu,
- * osobno dla każdego konta i zastępstwa. Skrypt nie używa ciasteczek
- * i nie łączy się z żadnymi stronami poza serwerem gry.
+ * Skrypt nigdy sam nie wysyła wezwań (1 kliknięcie = 1 wezwanie). Plan jest ważny 30 minut.
+ * Zapytania do gry: Produkcja, Transporty, ekran Wezwij następnej wioski i raz prędkość świata (interface.php).
+ * Ustawienia i plan są tylko w przeglądarce (localStorage), osobno dla każdego konta.
+ * Teksty: po polsku na polskich światach, po angielsku na pozostałych.
  */
 
 (async function () {
 	'use strict';
+
+	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
+	const tx = (pl, en) => (PL ? pl : en);
 
 	// Komunikat działający zawsze – także gdy strona gry nie ma okienek UI (np. wersja mobilna)
 	const notify = (msg, type, ms) => {
@@ -29,16 +26,16 @@
 		else { alert(String(msg).replace(/<br>/g, '\n').replace(/<[^>]+>/g, '')); }
 	};
 	if (typeof game_data === 'undefined' || typeof jQuery === 'undefined') {
-		notify('Kupiecki Szlak: uruchom skrypt na stronie gry Plemiona (wersja na komputer).');
+		notify('Kupiecki Szlak: uruchom skrypt w grze. / Merchant Route: run the script in the game.');
 		return;
 	}
 
-	const NAME = 'Kupiecki Szlak';
-	const VERSION = 'v3.3.2';
+	const NAME = tx('Kupiecki Szlak', 'Merchant Route (Kupiecki Szlak)');
+	const VERSION = 'v3.4.3';
 	const NS = 'Zbieracz_Surowcow'; // wewnętrzny klucz zapisu – bez zmian, żeby ustawienia graczy się nie skasowały
 	const MERCHANT_CAPACITY = 1000;
 	const PLAN_TTL = 30 * 60 * 1000;
-	const RES_NAMES = ['Drewno', 'Glina', 'Żelazo'];
+	const RES_NAMES = [tx('Drewno', 'Wood'), tx('Glina', 'Clay'), tx('Żelazo', 'Iron')];
 	const RES_CLASSES = ['wood', 'stone', 'iron'];
 
 	const DEFAULTS = {
@@ -64,7 +61,7 @@
 		// 4. Transporty
 		minTransport: 0,             // pomijaj transporty mniejsze niż tyle surowców łącznie
 		countIncoming: true,         // doliczaj surowce już jadące do odbiorcy
-		useRelays: true,             // szybsze dostawy przez pośredników
+		useRelays: false,            // szybsze dostawy przez pośredników (więcej wezwań)
 		maxDistance: 0               // maks. odległość, 0 = bez limitu
 	};
 
@@ -72,7 +69,19 @@
 
 	const toNumber = text => Number(String(text).replace(/\D/g, '')) || 0;
 	const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-	const fmt = n => Number(n).toLocaleString('pl-PL');
+	const fmt = n => Number(n).toLocaleString(tx('pl-PL', 'en-GB'));
+	// Kupiec: 6 minut na pole podzielone przez prędkość świata; null = prędkość nieznana, wtedy pokazujemy same pola
+	let minPerField = null;
+	const travelTime = d => {
+		const sec = Math.round(d * minPerField * 60), two = n => String(n).padStart(2, '0');
+		return `${Math.floor(sec / 3600)}:${two(Math.floor(sec / 60) % 60)}:${two(sec % 60)}`;
+	};
+	const oneDecimal = n => String(Math.round(n * 10) / 10).replace('.', tx(',', '.'));
+	// odmiana: 1 wioska, 2 wioski, 5 wiosek, 22 wioski
+	const plural = (n, one, few, many) => (n === 1 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? few : many);
+	const villagesWord = n => tx(plural(n, 'wioska', 'wioski', 'wiosek'), n === 1 ? 'village' : 'villages');
+	const fieldsWord = d => { const n = Math.round(d * 10) / 10; return tx(Number.isInteger(n) ? plural(n, 'pole', 'pola', 'pól') : 'pola', n === 1 ? 'field' : 'fields'); };
+	const fieldsText = d => `${oneDecimal(d)} ${fieldsWord(d)}` + (minPerField ? ` (${travelTime(d)})` : '');
 
 
 	const sitterParam = () =>
@@ -91,6 +100,18 @@
 		try { localStorage.removeItem(storageKey(key)); } catch (e) { /* brak dostępu */ }
 	}
 
+	// Prędkość świata nie zmienia się, więc pobieramy ją z gry raz i zapamiętujemy
+	async function loadSpeed() {
+		let speed = Number(storageGet('predkosc'));
+		if (!(speed > 0)) {
+			try {
+				speed = Number($(await $.ajax({ url: '/interface.php?func=get_config', dataType: 'xml', timeout: 5000 })).find('config > speed').text());
+				if (speed > 0) { storageSet('predkosc', speed); }
+			} catch (ex) { speed = 0; }
+		}
+		if (speed > 0) { minPerField = 6 / speed; }
+	}
+
 	// ---------- Ustawienia ----------
 
 	function loadSettings() {
@@ -101,22 +122,25 @@
 			if (!(key in DEFAULTS)) { continue; }
 			if (typeof saved[key] !== typeof DEFAULTS[key]) { continue; }
 			if (Array.isArray(DEFAULTS[key]) && (!Array.isArray(saved[key]) || saved[key].length !== 3)) { continue; }
+			if (Array.isArray(saved[key]) && !saved[key].every(n => Number.isFinite(n) && n >= 0)) { continue; }
 			settings[key] = saved[key];
 		}
 		return settings;
 	}
+
+	const load = url => $.ajax({ url, dataType: 'html', timeout: 30000 });
 
 	// ---------- Dane wiosek (Przeglądy > Produkcja) ----------
 
 	// Przeglądy i ekran Wezwij mogą wymagać Konta Premium – podpowiedź tylko, gdy Premium jest nieaktywne
 	function premiumHint() {
 		const p = game_data.features && game_data.features.Premium;
-		return (p && p.possible && !p.active) ? ' Ten widok wymaga Konta Premium.' : '';
+		return (p && p.possible && !p.active) ? tx(' Ten widok wymaga Konta Premium.', ' This page requires a Premium Account.') : '';
 	}
 
 	function parseProduction(html, allowEmpty) {
-		const table = $('<div>').append($.parseHTML(html)).find('#production_table')[0] || $('#production_table')[0];
-		if (!table) { throw 'Nie znaleziono tabeli przeglądu produkcji.' + premiumHint(); }
+		const table = $('<div>').append($.parseHTML(html)).find('#production_table')[0];
+		if (!table) { throw tx('Nie odczytałem Produkcji. Odśwież stronę i sprawdź, czy jesteś zalogowany.', 'Could not read the Production overview. Reload the page and check that you are logged in.') + premiumHint(); }
 
 		const villages = [];
 		for (let i = 1; i < table.rows.length; i++) {
@@ -149,7 +173,7 @@
 				tradersAll: traders[1] || 0
 			});
 		}
-		if (!villages.length && !allowEmpty) { throw 'Nie wczytano żadnej wioski z przeglądu produkcji.'; }
+		if (!villages.length && !allowEmpty) { throw tx('Nie znalazłem żadnej wioski w Produkcji.', 'No villages found in the Production overview.'); }
 		return villages;
 	}
 
@@ -183,7 +207,7 @@
 	}
 
 	async function fetchVillages() {
-		const html = await $.get('/game.php?screen=overview_villages&mode=prod&page=-1' + sitterParam());
+		const html = await load('/game.php?screen=overview_villages&mode=prod&group=0&page=-1' + sitterParam());
 		const villages = parseProduction(html);
 
 		// Pobierane zawsze – checkbox w panelu decyduje tylko, czy są liczone.
@@ -192,13 +216,13 @@
 		villages.incomingCount = 0;
 		villages.incomingWarning = '';
 		try {
-			const inc = await $.get('/game.php?screen=overview_villages&mode=trader&type=inc&page=-1' + sitterParam());
+			const inc = await load('/game.php?screen=overview_villages&mode=trader&type=inc&group=0&page=-1' + sitterParam());
 			const parsed = parseIncoming(inc);
 			incoming = parsed.incoming;
 			villages.incomingCount = parsed.count;
-			if (parsed.unknown) { villages.incomingWarning = `nie rozpoznano ${parsed.unknown} pozycji surowców w transportach`; }
+			if (parsed.unknown) { villages.incomingWarning = tx('nie odczytałem części surowców w drodze', 'some incoming resources could not be read'); }
 		} catch (ex) {
-			villages.incomingWarning = 'nie udało się odczytać transportów w drodze – NIE są liczone';
+			villages.incomingWarning = tx('nie odczytałem surowców w drodze, więc NIE są liczone', 'incoming resources could not be read, so they are NOT counted');
 		}
 		for (const v of villages) { v.incoming = incoming[v.id] || [0, 0, 0]; }
 		return villages;
@@ -222,30 +246,34 @@
 			: v => checks.every(c => c(v));
 	}
 
+	// bez dawców surowce zawsze idą do wszystkich wiosek z brakiem; wybór gracza z trybu „z dawców” zostaje zapamiętany
+	const effective = s => (s.useDonors ? s : Object.assign({}, s, { mode: 'spread' }));
 	const hasCriteria = s => s.donorByStorage || s.donorByPoints;
 
 
 
 	function createPlan(villages, settings) {
 		if (settings.useDonors && !hasCriteria(settings)) {
-			throw 'Zaznacz co najmniej jedno kryterium dawcy albo wybierz „Bez dawców – tylko wyrównuj”.';
+			throw tx('Zaznacz spichlerz albo punkty dawcy.', 'Tick Warehouse or points for the donors.');
 		}
 		if (!settings.fillTo.some(x => x > 0)) {
-			throw 'Wpisz, do ilu uzupełniać („Uzupełniaj do”) – albo kliknij „wstaw średnią” lub „do pełna”.';
+			throw tx('Wpisz, do ilu uzupełniać, albo kliknij „średnia”.', 'Enter how much to fill up to, or click “average”.');
 		}
-		if (!settings.useDonors && settings.mode === 'single') {
-			throw 'Przy „Bez dawców” możliwe jest tylko „rozdziel po wioskach”.';
-		}
+		settings = effective(settings);
 		const isDonor = donorTest(settings);
+		if (settings.mode === 'spread' && villages.every(isDonor)) {
+			throw tx('Wszystkie wioski są dawcami, więc nie ma komu wysłać. Podnieś próg dawcy.', 'All villages are donors, so there is nowhere to send. Raise the donor limit.');
+		}
 		const reserve = settings.reserve || [0, 0, 0];
 		const byId = Object.fromEntries(villages.map(v => [v.id, v]));
-		const inRange = (a, b) => settings.maxDistance <= 0 || distance(a.coords, b.coords) <= settings.maxDistance;
+		const inRange = (a, b) => settings.maxDistance <= 0 || distance(a.coords, b.coords) <= settings.maxDistance + 1e-9;
 		const sum3 = a => a[0] + a[1] + a[2];
 
 		// Stan każdej wioski w trakcie planowania
 		const state = Object.fromEntries(villages.map(v => [v.id, {
 			present: v.resources.slice(),                                   // surowce po wysyłkach z planu
-			traders: Math.max(0, v.tradersFree - settings.tradersSafeguard) // kupcy do użycia
+			traders: Math.max(0, v.tradersFree - settings.tradersSafeguard), // kupcy do użycia
+			relayed: [0, 0, 0]                                               // surowce, które wioska dostanie jako pośrednik
 		}]));
 		const tradersFor = amounts => Math.ceil(sum3(amounts) / MERCHANT_CAPACITY);
 
@@ -262,7 +290,7 @@
 		let receivers;
 		if (settings.mode === 'single') {
 			const target = byId[String(settings.targetId)];
-			if (!target) { throw 'Wybierz wioskę docelową.'; }
+			if (!target) { throw tx('Wybierz wioskę, do której mają iść surowce.', 'Choose the village that should get the resources.'); }
 			receivers = [{ village: target, level: targetLevel(target) }];
 		} else {
 			receivers = villages.filter(v => !isDonor(v)).map(v => ({ village: v, level: targetLevel(v) }));
@@ -291,7 +319,7 @@
 				return f === Infinity ? f : Math.max(f, reserve[i]);
 			});
 			const surplus = [0, 1, 2].map(i => floor[i] === Infinity ? 0
-				: Math.max(0, Math.min(v.resources[i], v.resources[i] + inc[i] - floor[i])));
+				: Math.max(0, Math.min(v.resources[i] - reserve[i], v.resources[i] + inc[i] - floor[i])));
 			if (sum3(surplus) > 0) {
 				spare[v.id] = surplus;
 				sources.push({ v, prio: 1 });
@@ -308,11 +336,14 @@
 		const need = (r, levelFn) => {
 			const lvl = levelFn(r);
 			const got = delivered[r.village.id] || [0, 0, 0];
-			return [0, 1, 2].map(i => Math.max(0, lvl[i] - r.village.resources[i] - incomingOf(r.village)[i] - got[i]));
+			// surowce w drodze, nawet gdy gracz ich nie liczy, muszą się zmieścić w spichlerzu
+			const room = Math.floor(r.village.capacity * settings.fillPercent / 100);
+			return [0, 1, 2].map(i => Math.max(0, Math.min(lvl[i] - incomingOf(r.village)[i], room - r.village.incoming[i]) - r.village.resources[i] - got[i]));
 		};
 
 		// 1) Transporty bezpośrednie: źródło -> odbiorca; dawcy przed nadwyżkami, w ramach grupy najbliżsi
 		let transports = [];
+		const routes = {};   // jedna trasa = jeden transport, także gdy uzupełniamy ją w dwóch przebiegach
 		for (const levelFn of passes) {
 			// w każdym przebiegu najpierw odbiorcy z największym brakiem
 			const ordered = receivers.slice().sort((a, b) => sum3(need(b, levelFn)) - sum3(need(a, levelFn)));
@@ -320,9 +351,12 @@
 				const lack = need(receiver, levelFn);
 				if (sum3(lack) <= 0) { continue; }
 				const dist = v => distance(v.coords, receiver.village.coords);
+				// przy wyrównywaniu najpierw wioski, które mają najwięcej potrzebnego surowca (co 25% spichlerza), a z podobnych najbliższe;
+				// od dawców zawsze najbliższe
+				const fullness = Object.fromEntries(sources.map(({ v }) => [v.id, settings.useDonors ? 0 : Math.floor(4 * Math.max(...[0, 1, 2].map(i => lack[i] > 0 ? state[v.id].present[i] / v.capacity : 0)))]));
 				const candidates = sources
 					.filter(src => src.v.id !== receiver.village.id && inRange(src.v, receiver.village))
-					.sort((a, b) => a.prio - b.prio || dist(a.v) - dist(b.v))
+					.sort((a, b) => a.prio - b.prio || fullness[b.v.id] - fullness[a.v.id] || dist(a.v) - dist(b.v))
 					.map(src => src.v);
 
 				for (const d of candidates) {
@@ -331,11 +365,13 @@
 					// Gdy kupców nie starcza na całość, każdy surowiec dostaje tę samą część ładowności,
 					// żeby najbliższe źródło nie wysyłało samego drewna (a glina i żelazo z dalszych wiosek)
 					const want = [0, 1, 2].map(i => Math.min(lack[i], spare[d.id][i]));
-					const carry = st.traders * MERCHANT_CAPACITY;
+					const key = d.id + '>' + receiver.village.id;
+					const before = routes[key] ? routes[key].amounts : [0, 0, 0];
+					const carry = (st.traders + tradersFor(before)) * MERCHANT_CAPACITY - sum3(before);   // także wolne miejsce u kupców już na tej trasie
 					const ratio = Math.min(1, carry / Math.max(1, sum3(want)));
 					const amounts = want.map(w => Math.floor(w * ratio));
 					if (sum3(amounts) <= 0) { continue; }
-					if (sum3(amounts) < settings.minTransport) { continue; } // za mały transport – pomijamy
+					if (sum3(before) + sum3(amounts) < settings.minTransport) { continue; } // za mały transport – pomijamy
 
 					const got = delivered[receiver.village.id] || (delivered[receiver.village.id] = [0, 0, 0]);
 					for (let i = 0; i < 3; i++) {
@@ -344,8 +380,10 @@
 						spare[d.id][i] -= amounts[i];
 						st.present[i] -= amounts[i];
 					}
-					st.traders -= tradersFor(amounts);
-					transports.push({ origin: d.id, destination: receiver.village.id, amounts, relay: false });
+					const total = before.map((n, i) => n + amounts[i]);
+					st.traders -= tradersFor(total) - tradersFor(before);
+					if (routes[key]) { routes[key].amounts = total; }
+					else { transports.push(routes[key] = { origin: d.id, destination: receiver.village.id, amounts: total, relay: false }); }
 				}
 			}
 		}
@@ -373,7 +411,11 @@
 					if (!inRange(D, P) || !inRange(P, R)) { continue; }
 					const st = state[P.id];
 					if (st.traders < needTraders) { continue; }
-					const canLend = [0, 1, 2].every(i => st.present[i] - reserve[i] >= t.amounts[i]);
+					// pośrednik pożycza tylko to, co ma ponad swój cel, i musi mieć miejsce, nawet gdyby jego wysyłka nie poszła
+					const lvl = targetLevel(P), got = delivered[P.id] || [0, 0, 0];
+					const floor = i => (isDonor(P) ? settings.donorKeep[i] : Math.max(reserve[i], settings.mode === 'spread' ? lvl[i] : 0));
+					const canLend = [0, 1, 2].every(i => t.amounts[i] === 0 || (st.present[i] - floor(i) >= t.amounts[i] &&
+						P.resources[i] + P.incoming[i] + got[i] + st.relayed[i] + t.amounts[i] <= P.capacity * settings.fillPercent / 100));
 					if (!canLend) { continue; }
 					best = P;
 					bestDist = legs;
@@ -382,7 +424,7 @@
 				if (!best) { result.push(t); continue; }
 
 				const st = state[best.id];
-				for (let i = 0; i < 3; i++) { st.present[i] -= t.amounts[i]; } // pożycza teraz, odzyska z uzupełnienia
+				for (let i = 0; i < 3; i++) { st.present[i] -= t.amounts[i]; st.relayed[i] += t.amounts[i]; } // pożycza teraz, odzyska z uzupełnienia
 				st.traders -= needTraders;
 				result.push({ origin: best.id, destination: R.id, amounts: t.amounts.slice(), relay: true });
 				result.push({ origin: D.id, destination: best.id, amounts: t.amounts.slice(), relay: true });
@@ -409,12 +451,17 @@
 
 	function savePlan(summons) {
 		storageSet('plan', { timestamp: Date.now(), summons });
+		if (!storageGet('plan')) { throw tx('Brak miejsca w pamięci przeglądarki, więc nie zapisałem planu.', 'No space left in the browser storage, so the plan was not saved.'); }
 	}
 
+	const isAmounts = a => Array.isArray(a) && a.length === 3 && a.every(n => Number.isFinite(n) && n >= 0);
+	const isSent = c => !!c && !!c.id && isAmounts(c.amounts) && isAmounts(c.resources) && Number.isFinite(c.traders);
+	const isPlan = p => !!p && (p.sent === undefined || (Array.isArray(p.sent) && p.sent.length > 0 && p.sent.every(isSent))) && Number.isFinite(p.timestamp) && Array.isArray(p.summons) && p.summons.length > 0 &&
+		p.summons.every(x => x && x.destination && Array.isArray(x.transports) && x.transports.length && x.transports.every(t => t && t.origin && isAmounts(t.amounts)));
 	let planExpired = false;
 	function loadPlan() {
 		const plan = storageGet('plan');
-		if (!plan || !plan.summons || !plan.summons.length) { return null; }
+		if (!isPlan(plan)) { return null; }
 		if (Date.now() - plan.timestamp > PLAN_TTL) {
 			storageRemove('plan');
 			planExpired = true;
@@ -422,12 +469,13 @@
 		}
 		return plan;
 	}
-	const noPlanMessage = () => planExpired
-		? NAME + ': plan wygasł (ważny 30 min, dane mogły się zmienić). Opracuj nowy w Przeglądy > Produkcja.'
-		: NAME + ': brak planu. Uruchom skrypt w Przeglądy > Produkcja i opracuj plan.';
+	const noPlanMessage = () => NAME + ': ' + (planExpired
+		? tx('plan wygasł (jest ważny 30 minut). Opracuj nowy w Przeglądy > Produkcja.', 'the plan has expired (it is valid for 30 minutes). Create a new one in Overviews > Production.')
+		: tx('nie ma planu. Uruchom skrypt w Przeglądy > Produkcja.', 'there is no plan. Run the script in Overviews > Production.'));
+	const errorText = ex => (typeof ex === 'string' ? ex : ex instanceof Error ? ex.message : tx('gra nie odpowiedziała. Spróbuj ponownie.', 'the game did not respond. Try again.'));
 
 	function callUrl(plan) {
-		let url = '/game.php?village=' + plan.summons[0].destination + '&screen=market&mode=call' + sitterParam();
+		let url = '/game.php?village=' + plan.summons[0].destination + '&screen=market&mode=call&group=0&page=-1' + sitterParam();
 		return url;
 	}
 
@@ -440,6 +488,7 @@
 		).join('');
 	}
 
+	const warningHtml = v => (v.incomingWarning ? `<br><b style="color:#c00">${tx('Uwaga', 'Warning')}: ${v.incomingWarning}.</b>` : '');
 	const panelState = { fillToMode: () => 'manual' };
 
 	// Wartości „Uzupełniaj do” liczone z aktualnych danych dla trybów automatycznych
@@ -456,8 +505,8 @@
 
 		const caps = villages.map(v => v.capacity);
 		// „Średnia” i „do pełna” są przeliczane przy każdym otwarciu; liczby wpisane ręcznie zostają.
-		// Pierwsze uruchomienie (same zera): od razu średnia, żeby cel nigdy nie był pusty.
-		if (!settings.fillTo.some(x => x > 0)) { settings.fillToMode = 'avg'; }
+		// Pierwsze uruchomienie (same zera): od razu średnia albo „do pełna”, żeby cel nigdy nie był pusty.
+		if (!settings.fillTo.some(x => x > 0)) { settings.fillToMode = effective(settings).mode === 'single' ? 'full' : 'avg'; }
 		if (settings.fillToMode === 'avg' || settings.fillToMode === 'full') {
 			settings.fillTo = autoFillTo(villages, settings.fillToMode);
 		}
@@ -475,111 +524,117 @@
 
 		const html = `
 		<div id="${NS}" class="vis vis_item" style="margin-bottom:10px;padding:8px">
+			<style>#${NS} label{display:inline;margin:0;float:none}#${NS} input,#${NS} select{vertical-align:middle}</style>
 			<h3 style="margin:0 0 6px 0">${NAME} <small>${VERSION}</small>
-				<a href="#" id="${NS}_toggleSettings" style="font-size:11px;font-weight:normal;margin-left:10px">Ukryj ustawienia</a></h3>
-			<p style="margin:0 0 8px 0">Wiosek: <b>${villages.length}</b>, spichlerze: ${fmt(Math.min(...caps))} – ${fmt(Math.max(...caps))}.
-			Transportów w drodze (przychodzących): <b id="${NS}_incomingCount">${villages.incomingCount}</b>.
-			<span id="${NS}_incomingWarning">${villages.incomingWarning ? `<br><b style="color:#c00">Uwaga: ${villages.incomingWarning}.</b>` : ''}</span></p>
-			<table class="vis" style="width:100%" id="${NS}_settings">
-				<tr><th colspan="2">1. Skąd brać – DAWCY</th></tr>
-				<tr><td style="width:260px">Tryb</td>
-					<td><label><input type="radio" name="${NS}_useDonors" value="1" ${settings.useDonors ? 'checked' : ''}> <b>Z dawcami</b> – wybrane wioski oddają surowce</label><br>
-					<label><input type="radio" name="${NS}_useDonors" value="0" ${!settings.useDonors ? 'checked' : ''}> <b>Bez dawców</b> – tylko wyrównuj (z nadmiaru do braku)</label></td></tr>
-				<tr class="${NS}_donorRow"><td>Kto jest dawcą</td>
-					<td>					<label>${chk('donorByStorage', settings.donorByStorage)} spichlerz od pojemności</label> ${numIn('donorMinCapacity', settings.donorMinCapacity, 75)}<br>
-					<label>${chk('donorByPoints', settings.donorByPoints)} punkty od</label> ${numIn('donorMinPoints', settings.donorMinPoints, 60)}<br>
+				<a href="#" id="${NS}_toggleSettings" style="font-size:11px;font-weight:normal;margin-left:10px">${tx('Ukryj ustawienia', 'Hide settings')}</a></h3>
+			<p style="margin:0 0 8px 0">${tx('Wiosek', 'Villages')}: <b>${villages.length}</b>, ${tx('spichlerze', 'Warehouses')}: ${fmt(Math.min(...caps))} – ${fmt(Math.max(...caps))},
+			${tx('transportów w drodze', 'incoming transports')}: <b id="${NS}_incomingCount">${villages.incomingCount}</b>.
+			<span id="${NS}_incomingWarning">${warningHtml(villages)}</span></p>
+			<div id="${NS}_settings">
+			<table class="vis" style="width:100%">
+				<tr><td style="width:190px">${tx('Skąd brać', 'Take from')}</td>
+					<td><label><input type="radio" name="${NS}_useDonors" value="0" ${!settings.useDonors ? 'checked' : ''}> <b>${tx('wyrównaj wioski', 'balance villages')}</b> <small>(${tx('kto ma nadmiar, oddaje', 'those with a surplus give')})</small></label> &nbsp;
+					<label><input type="radio" name="${NS}_useDonors" value="1" ${settings.useDonors ? 'checked' : ''}> <b>${tx('z dawców', 'donors')}</b> <small>(${tx('wybrane wioski oddają', 'chosen villages give')})</small></label></td></tr>
+				<tr class="${NS}_donorRow"><td>${tx('Kto jest dawcą', 'Donors')}</td>
+					<td><label>${chk('donorByStorage', settings.donorByStorage)} ${tx('spichlerz od', 'Warehouse from')}</label> ${numIn('donorMinCapacity', settings.donorMinCapacity, 70)}
 					<select id="${NS}_donorMatch">
-						<option value="all" ${settings.donorMatch !== 'any' ? 'selected' : ''}>muszą być spełnione wszystkie zaznaczone</option>
-						<option value="any" ${settings.donorMatch === 'any' ? 'selected' : ''}>wystarczy jedno z zaznaczonych</option>
+						<option value="all" ${settings.donorMatch !== 'any' ? 'selected' : ''}>${tx('i', 'and')}</option>
+						<option value="any" ${settings.donorMatch === 'any' ? 'selected' : ''}>${tx('lub', 'or')}</option>
 					</select>
-					<br><b id="${NS}_donorCount"></b></td></tr>
-				<tr class="${NS}_donorRow"><td>Zostaw w dawcy<br><small>0 = opróżnij do zera</small></td>
+					<label>${chk('donorByPoints', settings.donorByPoints)} ${tx('punkty od', 'points from')}</label> ${numIn('donorMinPoints', settings.donorMinPoints, 60)}
+					<b id="${NS}_donorCount"></b></td></tr>
+				<tr class="${NS}_donorRow"><td>${tx('Zostaw w dawcy', 'Leave in donors')}</td>
 					<td>${resInputs('donorKeep', settings.donorKeep)}</td></tr>
-
-				<tr><th colspan="2">2. Ochrona – W KAŻDEJ WIOSCE ZAWSZE ZOSTAJE</th></tr>
-				<tr><td>Surowce<br><small>wszystkie wioski poza dawcami</small></td>
-					<td>${resInputs('reserve', settings.reserve)}
-					<br><small>żadna wioska (z nadmiarem, przepełniona ani pośrednik) nie zejdzie poniżej tego ani poniżej „Uzupełniaj do”</small></td></tr>
-				<tr><td>Wolni kupcy<br><small>wszystkie wioski, także dawcy</small></td>
-					<td>${numIn('tradersSafeguard', settings.tradersSafeguard, 50)}</td></tr>
-
-				<tr><th colspan="2">3. Dokąd i ile – ODBIORCY</th></tr>
-				<tr><td>Dokąd</td>
-					<td><label><input type="radio" name="${NS}_mode" value="single" ${settings.mode === 'single' ? 'checked' : ''}> do jednej wioski</label>
-					<select id="${NS}_targetId"><option value="">— wybierz —</option>${targetOptions}</select><br>
-					<label><input type="radio" name="${NS}_mode" value="spread" ${settings.mode === 'spread' ? 'checked' : ''}> rozdziel po wioskach</label>
-					<small id="${NS}_spreadInfo"></small></td></tr>
-				<tr><td>Uzupełniaj do</td>
+				<tr class="${NS}_donorRow"><td>${tx('Dokąd', 'Send to')}</td>
+					<td><label><input type="radio" name="${NS}_mode" value="spread" ${settings.mode === 'spread' ? 'checked' : ''}> ${tx('do pozostałych wiosek', 'all other villages')}</label> &nbsp;
+					<label><input type="radio" name="${NS}_mode" value="single" ${settings.mode === 'single' ? 'checked' : ''}> ${tx('do jednej', 'one village')}:</label>
+					<select id="${NS}_targetId"><option value="">— ${tx('wybierz', 'choose')} —</option>${targetOptions}</select></td></tr>
+				<tr><td>${tx('Uzupełniaj do', 'Fill up to')}</td>
 					<td>${resInputs('fillTo', settings.fillTo)}
-					<input type="button" class="btn" id="${NS}_fillAvg" value="wstaw średnią">
-					<input type="button" class="btn" id="${NS}_fillMax" value="do pełna">
-					<div id="${NS}_fillAvgInfo" style="font-size:11px;font-weight:bold"></div>
-					<br><small>średnio na wioskę masz: ${avg.map(fmt).join(' / ')}; „do pełna” = największy spichlerz (${fmt(Math.max(...caps))}), a „Maks. zapełnienie” i tak pilnuje, żeby się nie przelało</small></td></tr>
-				<tr><td>Gdy zabraknie surowców,<br>najpierw każdemu po</td>
-					<td>${resInputs('priorityLevel', settings.priorityLevel)}
-					<label><input type="checkbox" id="${NS}_priorityAuto" ${settings.priorityAuto ? 'checked' : ''}> automatycznie (połowa „Uzupełniaj do”)</label>
-					<br><small>żeby żadna wioska nie została z niczym; przy 0 najbliższe wioski dostają wszystko</small></td></tr>
-				<tr><td>Maks. zapełnienie spichlerza</td>
-					<td><input id="${NS}_fillPercent" type="number" min="1" max="100" style="width:50px" value="${settings.fillPercent}"> %
-					<small>nikt nie dostanie więcej; wioska ponad ten próg oddaje nadwyżkę</small></td></tr>
-
-				<tr><th colspan="2">4. Transporty</th></tr>
-				<tr><td>Minimalny transport</td>
-					<td>${numIn('minTransport', settings.minTransport, 75)} <small>mniejsze są pomijane</small></td></tr>
-				<tr><td>Opcje</td>
-					<td><label>${chk('countIncoming', settings.countIncoming)} doliczaj surowce w drodze</label><br>
-					<label>${chk('useRelays', settings.useRelays)} szybciej przez pośredników</label></td></tr>
-				<tr><td>Maks. odległość<br><small>0 = bez limitu</small></td>
-					<td>${numIn('maxDistance', settings.maxDistance, 50)} pól</td></tr>
+					<input type="button" class="btn" id="${NS}_fillAvg" value="${tx('średnia', 'average')}" title="${avg.map(fmt).join(' / ')}">
+					<input type="button" class="btn" id="${NS}_fillMax" value="${tx('do pełna', 'full')}">
+					<small id="${NS}_fillAvgInfo"></small></td></tr>
+				<tr><td>${tx('W wiosce zawsze zostaje', 'Always keep in village')}</td>
+					<td>${resInputs('reserve', settings.reserve)} <small id="${NS}_reserveInfo"></small></td></tr>
+				<tr><td>${tx('Najdalej', 'Farthest')}</td>
+					<td><input id="${NS}_far" type="text" inputmode="decimal" style="width:45px"> <span id="${NS}_farUnit"></span>${minPerField
+						? ` = <input id="${NS}_far_h" type="text" inputmode="numeric" style="width:30px"> h <input id="${NS}_far_min" type="text" inputmode="numeric" style="width:30px"> min <span id="${NS}_far_sec"></span>` : ''} <small>(${tx('0 = bez limitu', '0 = no limit')})</small></td></tr>
 			</table>
-			<table class="vis" style="width:100%;margin-top:8px"><tr><td id="${NS}_summary" style="padding:6px;line-height:1.5"></td></tr></table>
+			<details><summary style="cursor:pointer;padding:4px 2px">${tx('Więcej ustawień', 'More settings')} <small id="${NS}_moreInfo"></small></summary>
+			<table class="vis" style="width:100%">
+				<tr><td style="width:190px">${tx('Zostaw wolnych kupców', 'Keep merchants free')}</td>
+					<td>${numIn('tradersSafeguard', settings.tradersSafeguard, 50)} <small>${tx('w każdej wiosce', 'in every village')}</small></td></tr>
+				<tr><td>${tx('Najwyżej w spichlerzu', 'Fill Warehouse at most to')}</td>
+					<td><input id="${NS}_fillPercent" type="number" min="1" max="100" style="width:50px" value="${settings.fillPercent}"> %</td></tr>
+				<tr><td>${tx('Pomiń transporty poniżej', 'Skip transports below')}</td>
+					<td>${numIn('minTransport', settings.minTransport, 70)} <small>${tx('surowców', 'resources')}</small></td></tr>
+				<tr><td>${tx('Transporty', 'Transports')}</td>
+					<td><label>${chk('countIncoming', settings.countIncoming)} ${tx('licz surowce w drodze', 'count incoming resources')}</label> &nbsp;
+					<label>${chk('useRelays', settings.useRelays)} ${tx('przez pośredników', 'use villages on the way')} <small>(${tx('szybciej, ale więcej wezwań', 'faster, but more requests')})</small></label></td></tr>
+			</table></details>
+			</div>
 			<div style="margin-top:8px">
-				<input type="button" class="btn" id="${NS}_create" value="Opracuj plan">
-				<input type="button" class="btn btn-disabled" id="${NS}_execute" value="Wykonaj plan">
+				<input type="button" class="btn" id="${NS}_create" value="${tx('Opracuj plan', 'Create plan')}">
+				<input type="button" class="btn btn-disabled" id="${NS}_execute" value="${tx('Wykonaj plan', 'Carry out plan')}">
 			</div>
 			<div id="${NS}_plan" style="margin-top:8px"></div>
 		</div>`;
 
 		$('#content_value').prepend(html);
 
+		// Pola oraz godziny i minuty to jedno ustawienie: zmiana jednego przelicza drugie; sekund się nie wpisuje
+		panelState.far = settings.maxDistance;
+		const farBox = id => $('#' + NS + '_far' + id);
+		const typed = box => { const n = Number(String(box.val()).replace(',', '.')); return n > 0 && n < 1e6 ? n : 0; };
+		const showUnit = () => farBox('Unit').text(fieldsWord(panelState.far));
+		const showFields = () => { farBox('').val(oneDecimal(panelState.far)); showUnit(); };
+		const showTime = () => {
+			const sec = Math.round(panelState.far * minPerField * 60);
+			farBox('_h').val(Math.floor(sec / 3600));
+			farBox('_min').val(Math.floor(sec / 60) % 60);
+			farBox('_sec').text(sec % 60 ? `${sec % 60} s` : '');
+		};
+		showFields(); showTime();
+		farBox('').on('input', function () { panelState.far = typed($(this)); showTime(); showUnit(); });
+		farBox('_h').add(farBox('_min')).on('input', () => {
+			panelState.far = (typed(farBox('_h')) * 60 + typed(farBox('_min'))) / minPerField;
+			showFields(); farBox('_sec').text('');
+		});
+		farBox('').on('change', showFields);
+
 		let countSeq = 0;
 		const updateDonorCount = async () => {
 			const s = readPanel();
 			const seq = ++countSeq;
-			// minimum automatyczne: pola pokazują połowę celu i są zablokowane
-			s.priorityLevel.forEach((v, i) => {
-				const f = $('#' + NS + '_priorityLevel_' + i);
-				if (s.priorityAuto) { f.val(v); }
-				f.prop('disabled', s.priorityAuto);
-			});
 			storageSet('settings', s); // ustawienia zapamiętywane od razu przy każdej zmianie
 
 			// „Bez dawców”: wyszarzone pola dawców i wymuszony tryb „rozdziel”
 			const off = !s.useDonors;
-			$(`#${NS} tr.${NS}_donorRow`).css('opacity', off ? 0.4 : 1).find('input, select').prop('disabled', off);
-			$(`input[name=${NS}_mode][value=single]`).prop('disabled', off);
-			$('#' + NS + '_targetId').prop('disabled', off);
-			if (off) { $(`input[name=${NS}_mode][value=spread]`).prop('checked', true); }
+			$(`#${NS} tr.${NS}_donorRow`).toggle(!off);
+			$('#' + NS + '_donorMatch').toggle(s.donorByStorage && s.donorByPoints);   // „i / lub” ma sens dopiero przy dwóch warunkach
+			$('#' + NS + '_reserveInfo').text(s.useDonors ? tx('(poza dawcami)', '(not in donors)') : '');
+			// co w „Więcej ustawień” jest inne niż domyślnie, widać też po zwinięciu
+			const changed = [
+				[tx(`wolni kupcy ${s.tradersSafeguard}`, `free merchants ${s.tradersSafeguard}`), s.tradersSafeguard > 0],
+				[tx(`spichlerz ${s.fillPercent}%`, `Warehouse ${s.fillPercent}%`), s.fillPercent !== DEFAULTS.fillPercent],
+				[tx(`pomiń poniżej ${fmt(s.minTransport)}`, `skip below ${fmt(s.minTransport)}`), s.minTransport > 0],
+				[tx('bez surowców w drodze', 'incoming resources not counted'), !s.countIncoming],
+				[tx('pośrednicy', 'villages on the way'), s.useRelays]].filter(x => x[1]).map(x => x[0]);
+			$('#' + NS + '_moreInfo').text(changed.length ? '(' + changed.join(', ') + ')' : '');
 			// „do pełna” nie ma sensu bez dawców (nikt nie miałby nadmiaru) – przełączamy na średnią
-			$('#' + NS + '_fillMax').prop('disabled', off).css('opacity', off ? 0.4 : 1)
-				.attr('title', off ? 'Przy „Bez dawców” użyj średniej – przy „do pełna” żadna wioska nie ma nadmiaru' : '');
-			if (off && panelState.fillToMode() === 'full' && panelState.setFillTo) { panelState.setFillTo('avg'); return; }
-			$('#' + NS + '_summary').html(describe(readPanel(), villages));
-			$('#' + NS + '_spreadInfo').text(off ? '(wszystkie wioski)' : '(wszystkie wioski oprócz dawców)');
-
-
+			$('#' + NS + '_fillMax').toggle(!off);
 			if (off) { $('#' + NS + '_donorCount').text(''); return; }
-			if (!hasCriteria(s)) { $('#' + NS + '_donorCount').text('→ zaznacz co najmniej jedno kryterium'); return; }
+			if (!hasCriteria(s)) { $('#' + NS + '_donorCount').text(tx('→ zaznacz spichlerz albo punkty', '→ tick Warehouse or points')); return; }
 			if (seq !== countSeq) { return; } // w międzyczasie zmieniono ustawienia
 			const count = villages.filter(donorTest(s)).length;
-			$('#' + NS + '_donorCount').text(`→ dawców: ${count} z ${villages.length}`);
+			$('#' + NS + '_donorCount').text(tx(`→ dawców: ${count} z ${villages.length}`, `→ donors: ${count} of ${villages.length}`));
 		};
 		$('#' + NS).on('input change', `#${NS}_settings input, #${NS}_settings select`, updateDonorCount);
 		updateDonorCount();
 
 		// Tryb pola „Uzupełniaj do”: średnia / do pełna (aktualizowane same) albo ręcznie
 		let fillToMode = settings.fillToMode || 'manual';
-		const MODE_INFO = { avg: '✓ średnia – aktualizuje się sama', full: '✓ do pełna – aktualizuje się sama (po rozbudowie spichlerzy też)' };
+		const MODE_INFO = { avg: tx('średnia, liczona na nowo przy każdym planie', 'average, recalculated for every plan'), full: tx('do pełna', 'full') };
 		const showModeInfo = () => $('#' + NS + '_fillAvgInfo').text(MODE_INFO[fillToMode] || '');
 		const setFillTo = mode => {
 			fillToMode = mode;
@@ -587,6 +642,10 @@
 			showModeInfo();
 			$('#' + NS + '_fillTo_0').trigger('change');
 		};
+		// cel liczony sam: przy jednej wiosce „do pełna”, przy rozdzielaniu średnia; liczby wpisane ręcznie zostają
+		$(`input[name=${NS}_mode], input[name=${NS}_useDonors]`).on('change', () => {
+			if (fillToMode !== 'manual') { setFillTo(effective(readPanel()).mode === 'single' ? 'full' : 'avg'); }
+		});
 		$('#' + NS + '_fillAvg').on('click', () => setFillTo('avg'));
 		$('#' + NS + '_fillMax').on('click', () => setFillTo('full'));
 		// ręczna zmiana liczby wyłącza automatyczną aktualizację
@@ -599,7 +658,7 @@
 		$('#' + NS + '_toggleSettings').on('click', function (e) {
 			e.preventDefault();
 			const t = $('#' + NS + '_settings').toggle();
-			$(this).text(t.is(':visible') ? 'Ukryj ustawienia' : 'Pokaż ustawienia');
+			$(this).text(t.is(':visible') ? tx('Ukryj ustawienia', 'Hide settings') : tx('Pokaż ustawienia', 'Show settings'));
 		});
 
 		let planReady = false; // „Wykonaj plan” działa tylko dla planu opracowanego teraz, a nie starego z pamięci
@@ -611,41 +670,36 @@
 			planReady = false;
 			storageRemove('plan');
 			$('#' + NS + '_execute').addClass('btn-disabled');
-			$('#' + NS + '_plan').html('<i>Pobieranie aktualnych danych wiosek…</i>');
+			$('#' + NS + '_plan').html(`<i>${tx('Wczytuję wioski…', 'Loading villages…')}</i>`);
 			try {
 				const s = readPanel();
 				storageSet('settings', s);
-				$('#' + NS + '_summary').html(describe(s, villages));
 				// Zawsze świeże dane: surowce, kupcy i transporty w drodze z chwili kliknięcia
 				const fresh = await fetchVillages();
 				$('#' + NS + '_incomingCount').text(fresh.incomingCount);
-				$('#' + NS + '_incomingWarning').html(fresh.incomingWarning ? `<br><b style="color:#c00">Uwaga: ${fresh.incomingWarning}.</b>` : '');
+				$('#' + NS + '_incomingWarning').html(warningHtml(fresh));
 				if (s.fillToMode === 'avg' || s.fillToMode === 'full') {
 					// średnia / do pełna z aktualnych danych (surowce i spichlerze mogły się zmienić)
 					s.fillTo = autoFillTo(fresh, s.fillToMode);
 					if (s.priorityAuto) { s.priorityLevel = s.fillTo.map(x => Math.floor(x / 2)); }
 					s.fillTo.forEach((v, i) => $('#' + NS + '_fillTo_' + i).val(v));
-					s.priorityLevel.forEach((v, i) => $('#' + NS + '_priorityLevel_' + i).val(v));
 					storageSet('settings', s);
-					$('#' + NS + '_summary').html(describe(s, fresh));
 				}
 				const summons = createPlan(fresh, s);
-				renderPlan(summons, fresh);
+				renderPlan(summons, fresh, s);
 				const now = new Date();
-				$('#' + NS + '_plan').prepend(`<small>Dane z godziny ${now.toLocaleTimeString('pl-PL')}.</small>`);
+				$('#' + NS + '_plan').prepend(`<small>${tx('Dane z godziny', 'Data from')} ${now.toLocaleTimeString(tx('pl-PL', 'en-GB'))}.</small>`);
 				if (summons.length) {
 					savePlan(summons);
 					planReady = true;
 					// po opracowaniu planu chowamy ustawienia, żeby plan był od razu widoczny
 					$('#' + NS + '_settings').hide();
-					$('#' + NS + '_toggleSettings').text('Pokaż ustawienia');
+					$('#' + NS + '_toggleSettings').text(tx('Pokaż ustawienia', 'Show settings'));
 					$('#' + NS + '_execute').removeClass('btn-disabled');
-				} else {
-					$('#' + NS + '_plan').append(diagnose(fresh, s));
 				}
 			} catch (ex) {
 				$('#' + NS + '_plan').html('');
-				notify(NAME + ': ' + (typeof ex === 'string' ? ex : 'nie udało się pobrać danych z gry – sprawdź połączenie i spróbuj ponownie.'));
+				notify(NAME + ': ' + errorText(ex));
 			} finally {
 				busy = false;
 			}
@@ -653,105 +707,21 @@
 
 		$('#' + NS + '_execute').on('click', () => {
 			const plan = planReady ? loadPlan() : null;
-			if (!plan) { notify(planExpired ? noPlanMessage() : NAME + ': najpierw opracuj plan.'); return; }
+			if (!plan) { notify(planExpired ? noPlanMessage() : NAME + ': ' + tx('najpierw opracuj plan.', 'create a plan first.')); return; }
 			location.href = callUrl(plan);
 		});
 	}
 
-	// Wyjaśnienie „Brak transportów”: co skrypt widzi u odbiorców i dawców
-	function diagnose(villages, s) {
-		const isDonor = donorTest(s);
-		const esc = t => $('<div>').text(t).html();
-		const sum3 = a => a[0] + a[1] + a[2];
-		const keep = s.donorKeep;
-		const level = v => [0, 1, 2].map(i => {
-			const over = s.fillPercent < 100 ? Math.floor(v.capacity * s.fillPercent / 100) : Infinity;
-			const byPercent = Math.min(Math.floor(v.capacity * s.fillPercent / 100), over);
-			return Math.min(s.fillTo[i], byPercent);
-		});
-		const receivers = s.mode === 'single'
-			? villages.filter(v => v.id === String(s.targetId))
-			: villages.filter(v => !isDonor(v));
-		const lines = [];
-		for (const r of receivers.slice(0, 5)) {
-			const inc = s.countIncoming ? r.incoming : [0, 0, 0];
-			const lack = [0, 1, 2].map(i => Math.max(0, level(r)[i] - r.resources[i] - inc[i]));
-			lines.push(`Odbiorca ${esc(r.name)}: ma ${r.resources.join('/')}, w drodze ${inc.join('/')}, cel ${level(r).join('/')} → brakuje ${lack.join('/')}`);
-		}
-		const donors = villages.filter(isDonor).filter(d => !(s.mode === 'single' && d.id === String(s.targetId)));
-		if (!s.useDonors) {
-			// Bez dawców surowce mogą pochodzić tylko z nadmiaru – podpowiedź z średnią
-			const avg = [0, 1, 2].map(i => Math.floor(villages.reduce((t, v) => t + v.resources[i] + v.incoming[i], 0) / villages.length));
-			const reserve = s.reserve || [0, 0, 0];
-			const withSurplus = villages.filter(v => {
-				const inc = s.countIncoming ? v.incoming : [0, 0, 0];
-				return [0, 1, 2].some(i => v.resources[i] + inc[i] > Math.max(level(v)[i], reserve[i]));
-			}).length;
-			// Wioski z nadmiarem: ile mogą oddać i ilu mają wolnych kupców
-			for (const v of villages) {
-				const inc = s.countIncoming ? v.incoming : [0, 0, 0];
-				const surplus = [0, 1, 2].map(i => Math.max(0, Math.min(v.resources[i], v.resources[i] + inc[i] - Math.max(level(v)[i], reserve[i]))));
-				if (surplus.some(x => x > 0)) {
-					const traders = Math.max(0, v.tradersFree - s.tradersSafeguard);
-					lines.push(`Z nadmiarem ${esc(v.name)}: może oddać ${surplus.join('/')}, wolni kupcy: <b>${traders}</b>` +
-						(traders ? '' : ' – <b>wszyscy w drodze</b>'));
-				}
-			}
-			if (!withSurplus) {
-				lines.push(`<b>Żadna wioska nie ma nadmiaru</b> – wszystkie są poniżej celu. ` +
-					`Żeby wyrównać, wpisz w „Uzupełniaj do” wartości blisko średniej: <b>${avg.map(fmt).join(' / ')}</b>.`);
-			}
-		} else if (!donors.length) {
-			lines.push('Dawców: 0 – zmień kryteria dawców.');
-		}
-		for (const d of donors.slice(0, 8)) {
-			const spare = d.resources.map((r, i) => Math.max(0, r - keep[i]));
-			const traders = Math.max(0, d.tradersFree - s.tradersSafeguard);
-			lines.push(`Dawca ${esc(d.name)}: do oddania ${spare.join('/')} (razem ${sum3(spare)}), wolni kupcy do użycia: ${traders}`);
-		}
-		if (s.minTransport > 0) { lines.push(`Minimalny transport: ${s.minTransport} – mniejsze są pomijane.`); }
-		return `<div style="margin-top:4px;font-size:11px">${lines.join('<br>')}</div>`;
-	}
-
-	// Opis ustawień zwykłymi słowami – pokazywany nad przyciskami
-	function describe(s, villages) {
-		const r3 = a => a.map(fmt).join(' / ');
-		const set = a => a.some(x => x > 0);
-		const lines = [];
-		if (!s.useDonors) {
-			lines.push('Bez dawców: surowce przechodzą z wiosek z nadmiarem do wiosek z brakiem.');
-		} else {
-			const crit = [];
-			if (s.donorByStorage) { crit.push(`spichlerz od ${fmt(s.donorMinCapacity)}`); }
-			if (s.donorByPoints) { crit.push(`od ${fmt(s.donorMinPoints)} pkt`); }
-			lines.push(`Dawcy (${crit.join(s.donorMatch === 'any' ? ' lub ' : ' i ') || 'brak kryteriów'}) oddają ` +
-				(set(s.donorKeep) ? `wszystko ponad ${r3(s.donorKeep)}.` : '<b>wszystko</b>.'));
-		}
-		const who = s.mode === 'single' ? 'Wybrana wioska jest uzupełniana'
-			: (s.useDonors ? 'Wszystkie wioski oprócz dawców są uzupełniane' : 'Wszystkie wioski są uzupełniane');
-		if (set(s.fillTo)) {
-			lines.push(`${who} do <b>${r3(s.fillTo)}</b>` +
-				(s.fillToMode === 'avg' ? ' (<b>średnia</b> – aktualizuje się sama przy każdym planie)'
-					: s.fillToMode === 'full' ? ' (<b>do pełna</b> – aktualizuje się sama)' : '') +
-				`, ale żaden spichlerz nie zostanie zapełniony ponad ${s.fillPercent}%.`);
-		} else {
-			lines.push('<b style="color:#c00">Wpisz „Uzupełniaj do” (albo kliknij „wstaw średnią” / „do pełna”).</b>');
-		}
-		if (set(s.priorityLevel)) {
-			lines.push(`Gdy zabraknie surowców, najpierw każda wioska dostaje po ${r3(s.priorityLevel)}` +
-				(s.priorityAuto ? ' (połowa celu).' : '.'));
-		}
-		// Kto oddaje nadwyżkę (bez powtórzeń, gdy cel = limit spichlerza)
-		const givers = [];
-		if (s.mode === 'spread' && set(s.fillTo)) { givers.push('powyżej celu'); }
-		if (s.fillPercent < 100) { givers.push(`zapełnione ponad ${s.fillPercent}%`); }
-		if (givers.length) {
-			lines.push(`Wioski ${givers.join(' lub ')} oddają nadwyżkę` +
-				(set(s.reserve) ? `, ale zawsze zostaje w nich co najmniej <b>${r3(s.reserve)}</b>.` : '.'));
-		}
-		if (s.tradersSafeguard > 0) { lines.push(`W każdej wiosce (także w dawcach) zostaje ${s.tradersSafeguard} wolnych kupców.`); }
-		if (s.minTransport > 0) { lines.push(`Transporty mniejsze niż ${fmt(s.minTransport)} są pomijane.`); }
-		return `<b>Co zrobi plan:</b><br>• ${lines.join('<br>• ')}`;
+	// Dlaczego nie ma żadnego transportu – jedno zdanie z pierwszą przyczyną, którą gracz może zmienić
+	function whyEmpty(villages, settings) {
+		const s = effective(settings), isDonor = donorTest(s);
+		if (s.useDonors && !villages.some(isDonor)) { return tx('Żadna wioska nie spełnia warunków dawcy.', 'No village meets the donor conditions.'); }
+		if (!countShort([], villages, s, 0)) { return tx('Nikomu nic nie brakuje.', 'No village needs anything.'); }
+		const plan = change => createPlan(villages, Object.assign({}, s, { useRelays: false }, change)).length > 0;
+		if (s.minTransport > 0 && plan({ minTransport: 0 })) { return tx('Wszystkie transporty są mniejsze niż ustawione minimum.', 'All transports are smaller than the set minimum.'); }
+		if (s.maxDistance > 0 && plan({ minTransport: 0, maxDistance: 0 })) { return tx('Wioski z surowcami są za daleko. Zwiększ odległość.', 'Villages with resources are too far away. Increase the distance.'); }
+		if (villages.every(v => v.tradersFree - s.tradersSafeguard <= 0)) { return tx('Nie ma wolnych kupców.', 'There are no free merchants.'); }
+		return tx('Nie ma czego wysłać: brakuje nadmiaru potrzebnego surowca, wolnych kupców albo miejsca w spichlerzu. Spróbuj niższego „Uzupełniaj do”, np. średniej.', 'Nothing to send: there is no surplus of the needed resource, no free merchants or no room in the Warehouse. Try a lower “Fill up to”, e.g. the average.');
 	}
 
 	function readPanel() {
@@ -773,22 +743,41 @@
 			targetId: String($('#' + NS + '_targetId').val() || ''),
 			fillTo: arr('fillTo'),
 			fillToMode: panelState.fillToMode(),
-			priorityAuto: $('#' + NS + '_priorityAuto').is(':checked'),
-			priorityLevel: $('#' + NS + '_priorityAuto').is(':checked')
-				? arr('fillTo').map(x => Math.floor(x / 2))
-				: arr('priorityLevel'),
-			fillPercent: Math.min(100, Math.max(1, num('fillPercent', DEFAULTS.fillPercent))),
+			priorityAuto: true,
+			priorityLevel: arr('fillTo').map(x => Math.floor(x / 2)),
+			fillPercent: Math.min(100, Math.max(1, num('fillPercent', DEFAULTS.fillPercent) || DEFAULTS.fillPercent)),
 			reserve: arr('reserve'),
 			tradersSafeguard: num('tradersSafeguard'),
 			minTransport: num('minTransport'),
 			countIncoming: $('#' + NS + '_countIncoming').is(':checked'),
 			useRelays: $('#' + NS + '_useRelays').is(':checked'),
-			maxDistance: num('maxDistance')
+			maxDistance: panelState.far
 		};
 		return s;
 	}
 
-	function renderPlan(summons, villages) {
+	// O ile zmieni się stan każdej wioski po całym planie
+	function planChange(summons) {
+		const change = {};
+		const add = (id, amounts, sign) => { const c = change[id] || (change[id] = [0, 0, 0]); amounts.forEach((n, i) => { c[i] += sign * n; }); };
+		summons.forEach(x => x.transports.forEach(tr => { add(tr.origin, tr.amounts, -1); add(x.destination, tr.amounts, 1); }));
+		return change;
+	}
+	// Ile wiosek po planie nadal ma mniej niż cel (drobne braki do 1000 pomijamy)
+	function countShort(summons, villages, settings, tolerance = 1000) {
+		const s = effective(settings), change = planChange(summons), isDonor = donorTest(s);
+		return villages.filter(v => (s.mode === 'single' ? v.id === String(s.targetId) : !isDonor(v)) && [0, 1, 2].some(i => {
+			const goal = Math.min(s.fillTo[i], Math.floor(v.capacity * s.fillPercent / 100));
+			return goal - v.resources[i] - (s.countIncoming ? v.incoming[i] : 0) - (change[v.id] || [0, 0, 0])[i] > tolerance;
+		})).length;
+	}
+
+	function renderPlan(summons, villages, s) {
+		const short = countShort(summons, villages, s);
+		const shortText = !short ? '' : `<p style="margin:4px 0">${tx(`<b>${short}</b> ${plural(short, 'wioska', 'wioski', 'wiosek')} nadal ${plural(short, 'ma', 'mają', 'ma')} mniej niż „Uzupełniaj do”.`,
+			`<b>${short}</b> ${villagesWord(short)} will still have less than “Fill up to”.`)} ${s.maxDistance > 0
+			? tx('Może pomóc większa odległość albo niższy cel.', 'A longer distance or a lower amount may help.')
+			: tx('Brakuje surowców albo wolnych kupców.', 'There are not enough resources or free merchants.')}</p>`;
 		const byId = Object.fromEntries(villages.map(v => [v.id, v]));
 		const label = id => {
 			const v = byId[id];
@@ -796,34 +785,39 @@
 		};
 		const resCells = a => a.map((n, i) => `<td><span class="res ${RES_CLASSES[i]}" style="padding-left:18px">${fmt(n)}</span></td>`).join('');
 
+		const length = (tr, s) => distance(byId[tr.origin].coords, byId[s.destination].coords);
+		const trip = (tr, s) => (minPerField ? travelTime(length(tr, s)) : oneDecimal(length(tr, s)) + ' ' + fieldsWord(length(tr, s)));
 		if (!summons.length) {
-			$('#' + NS + '_plan').html('<b>Brak transportów:</b> brak dawców z wolnymi kupcami, brak nadwyżek albo odbiorcy są pełni.');
+			$('#' + NS + '_plan').html(`<b>${tx('Brak transportów', 'No transports')}.</b> ${whyEmpty(villages, s)}`);
 			return;
 		}
 
-		let total = [0, 0, 0];
+		// tyle surowców naprawdę dojdzie; odcinki przez pośrednika nie liczą się podwójnie
+		const total = Object.values(planChange(summons)).reduce((t, c) => t.map((n, i) => n + Math.max(0, c[i])), [0, 0, 0]);
+		const relayTag = ` <small>(${tx('pośrednik', 'on the way')})</small>`;
 		let rows = '';
 		summons.forEach((s, idx) => {
 			const sum = s.transports.reduce((t, tr) => t.map((v, i) => v + tr.amounts[i]), [0, 0, 0]);
-			total = total.map((v, i) => v + sum[i]);
-			const relays = s.transports.some(tr => tr.relay) ? ' <small>(pośrednik)</small>' : '';
+			const relays = s.transports.some(tr => tr.relay) ? relayTag : '';
 			// Wiersz wioski docelowej – kliknięcie rozwija/zwija listę wiosek wysyłających
-			rows += `<tr class="${NS}_dest" data-idx="${idx}" style="cursor:pointer" title="Kliknij, aby rozwinąć">` +
+			rows += `<tr class="${NS}_dest" data-idx="${idx}" style="cursor:pointer" title="${tx('Kliknij, aby rozwinąć', 'Click to expand')}">` +
 				`<th><span class="${NS}_arrow">▶</span> ${idx + 1}. ${label(s.destination)} ` +
-				`<small>(${s.transports.length} wiosk${s.transports.length === 1 ? 'a' : 'i'})</small>${relays}</th>` +
+				`<small>(${s.transports.length} ${villagesWord(s.transports.length)})</small>${relays}</th>` +
 				`${resCells(sum).replace(/<td>/g, '<th>').replace(/<\/td>/g, '</th>')}</tr>`;
 			for (const tr of s.transports) {
-				const tag = tr.relay ? ' <small>(pośrednik)</small>' : '';
+				const tag = tr.relay ? relayTag : '';
 				rows += `<tr class="row_b ${NS}_src" data-idx="${idx}" style="display:none">` +
-					`<td style="padding-left:28px">${label(tr.origin)}${tag}</td>${resCells(tr.amounts)}</tr>`;
+					`<td style="padding-left:28px">${label(tr.origin)}${tag} <small>${trip(tr, s)}</small></td>${resCells(tr.amounts)}</tr>`;
 			}
 		});
 
 		$('#' + NS + '_plan').html(`
-			<p>Wezwań: <b>${summons.length}</b> (tyle razy klikniesz „Poproś o surowce”). Razem:
-			${total.map((n, i) => `${RES_NAMES[i]} ${fmt(n)}`).join(', ')}.
-			&nbsp; <a href="#" id="${NS}_expandAll">Rozwiń wszystko</a> | <a href="#" id="${NS}_collapseAll">Zwiń wszystko</a>
-			| <a href="#" id="${NS}_togglePlan">Ukryj plan</a></p>
+			<p>${tx('Wezwań', 'Requests')}: <b>${summons.length}</b> (${tx('tyle razy klikniesz „Poproś o surowce”', 'this is how many times you will click “Request resources”')}).
+			${tx('Razem', 'Total')}: ${total.map((n, i) => `${RES_NAMES[i]} ${fmt(n)}`).join(', ')}.
+			${tx('Najdłuższa trasa', 'Longest route')}: ${fieldsText(Math.max(...summons.flatMap(x => x.transports.map(tr => length(tr, x)))))}.
+			&nbsp; <a href="#" id="${NS}_expandAll">${tx('Rozwiń wszystko', 'Expand all')}</a> | <a href="#" id="${NS}_collapseAll">${tx('Zwiń wszystko', 'Collapse all')}</a>
+			| <a href="#" id="${NS}_togglePlan">${tx('Ukryj plan', 'Hide plan')}</a></p>
+			${shortText}
 			<div id="${NS}_planBox" style="max-height:320px;overflow-y:auto;border:1px solid #c1a264">
 				<table class="vis" style="width:100%">${rows}</table>
 			</div>`);
@@ -841,37 +835,46 @@
 		$(`#${NS}_togglePlan`).on('click', function (e) {
 			e.preventDefault();
 			const box = $(`#${NS}_planBox`).toggle();
-			$(this).text(box.is(':visible') ? 'Ukryj plan' : 'Pokaż plan');
+			$(this).text(box.is(':visible') ? tx('Ukryj plan', 'Hide plan') : tx('Pokaż plan', 'Show plan'));
 		});
 	}
 
 	// ---------- Ekran Rynek > Wezwij ----------
 
+	// <tr class="supply_location" data-village="ID">: pola resource[ID][wood|stone|iron], checkbox select-village,
+	// data-res = surowce wioski, .traders = wolni/wszyscy kupcy (gra poprawia je po wysłaniu)
 	function getCallRows() {
 		const rows = {};
-		// Struktura ekranu Wezwij: <tr class="supply_location" data-village="ID">
-		//   pola resource[ID][wood|stone|iron] (zablokowane do zaznaczenia) + checkbox select-village
 		$('#village_list tr.supply_location').each(function () {
-			const id = String($(this).data('village'));
-			const checkbox = $(this).find('input[name="select-village"]')[0];
-			const fields = RES_CLASSES.map(res => $(this).find(`input[name="resource[${id}][${res}]"]`)[0]);
+			const tr = $(this), id = String(tr.attr('data-village'));
+			const checkbox = tr.find('input[name="select-village"]')[0];
+			const fields = RES_CLASSES.map(res => tr.find(`input[name="resource[${id}][${res}]"]`)[0]);
 			if (!checkbox || fields.some(f => !f)) { return; }
-			rows[id] = { checkbox, fields };
+			rows[id] = {
+				tr, checkbox, fields,
+				resources: fields.map(f => Number($(f).closest('td').data('res')) || 0),
+				traders: toNumber(tr.find('.traders').text().split('/')[0])
+			};
 		});
 		return rows;
 	}
 
-	// Odznacza wioski zaznaczone ręcznie, których nie ma w wezwaniu – żeby nie poszły razem z planem
+	// Pokazuje pola z kwotami zaznaczonej wioski albo jej surowce, gdy nie jest zaznaczona (tak jak gra)
+	function showFields(row, on) {
+		row.fields.forEach(field => {
+			$(field).toggleClass('hide_toggle', !on).prop('disabled', !on).closest('td').find('.res').first().toggleClass('hide_toggle', on);
+		});
+	}
 	function clearRow(row) {
 		if (row.checkbox.checked) { $(row.checkbox).trigger('click'); }
 		row.fields.forEach(field => { $(field).val(''); });
 	}
-
 	function fillRow(row, amounts) {
-		if (!row.checkbox.checked) { $(row.checkbox).trigger('click'); } // gra odblokowuje pola i wpisuje maksimum
-		row.fields.forEach((field, i) => {
-			$(field).prop('disabled', false).val(amounts[i]).trigger('change');
-		});
+		if (!row.checkbox.checked) { $(row.checkbox).trigger('click'); }
+		showFields(row, true);
+		row.fields.forEach((field, i) => { $(field).val(amounts[i]); });
+		$(row.fields[0]).trigger('change');   // gra sprawdza, czy surowce zmieszczą się w spichlerzu
+		row.fields.forEach((field, i) => { $(field).val(amounts[i]); });
 	}
 
 	// Wioska, do której wyśle formularz Wezwij widoczny na stronie (z adresu formularza)
@@ -883,93 +886,153 @@
 		} catch (e) { return null; }
 	}
 
-	// Wczytuje formularz Wezwij następnej wioski docelowej w miejsce bieżącego (bez przeładowania strony).
-	// Tylko odczyt (GET) i wypełnienie pól – wezwanie wysyła gracz własnym kliknięciem/Enterem.
+	// Wczytuje formularz Wezwij następnej wioski w miejsce bieżącego (bez przeładowania strony).
+	// Tylko odczyt (GET) i wypełnienie pól – wezwanie wysyła gracz.
 	async function loadCallFormFor(plan) {
-		const html = await $.get(callUrl(plan));
+		notify(NAME + ': ' + tx('wczytuję wezwanie…', 'loading the request…'), 'InfoMessage', 1500);
+		const html = await load(callUrl(plan));
 		const doc = $('<div>').append($.parseHTML(html)); // bez wykonywania skryptów strony
 		const newForm = doc.find('form[name="call-resources"]')[0];
-		if (!newForm) { throw 'Nie udało się wczytać ekranu Wezwij wioski docelowej.' + premiumHint(); }
-
+		if (!newForm) { throw tx('Nie wczytałem ekranu Wezwij. Odśwież stronę i spróbuj ponownie.', 'Could not load the Request page. Reload the page and try again.') + premiumHint(); }
 		const oldForm = $('form[name="call-resources"]')[0];
-		if (!oldForm) { throw 'Nie znaleziono formularza Wezwij na tej stronie.'; }
+		if (!oldForm) { throw tx('Nie znalazłem formularza Wezwij na tej stronie.', 'The request form was not found on this page.'); }
 		$(oldForm).replaceWith(newForm);
-
 		if (String(formVillage()) !== String(plan.summons[0].destination)) {
-			throw 'Wczytany formularz należy do innej wioski – przerwano dla bezpieczeństwa.';
+			throw tx('Wczytałem formularz innej wioski, więc przerywam. Odśwież stronę.', 'The loaded form belongs to another village, so I stopped. Reload the page.');
 		}
-
-		const targetName = doc.find('#menu_row2_village').text().trim() || ('ID ' + plan.summons[0].destination);
-		const targetCoords = doc.find('#menu_row2_village').closest('tr').find('b.nowrap').first().text().trim();
-		$('#' + NS + '_banner').remove();
-		$(newForm).before(
-			`<div id="${NS}_banner" class="info_box" style="margin:5px 0"><div class="content">` +
-			`<b>${NAME}:</b> wezwanie do wioski <b>${$('<div>').text(targetName + ' ' + targetCoords).html()}</b> ` +
-			`(formularz wczytany przez skrypt – bieżąca wioska w nagłówku gry się nie zmienia).</div></div>`
-		);
-	}
-
-	async function executeOnCallScreen(plan) {
-		const summon = plan.summons[0];
-		// Sprawdzamy wioskę formularza, a nie nagłówka gry – formularz mógł być już podmieniony przez skrypt
-		const shownVillage = formVillage() || String(game_data.village.id);
-		if (String(shownVillage) !== String(summon.destination)) {
-			await loadCallFormFor(plan);
-		}
-
-		const rows = getCallRows();
-		const planned = new Set(summon.transports.map(tr => String(tr.origin)));
-		for (const id of Object.keys(rows)) {
-			if (!planned.has(id)) { clearRow(rows[id]); }
-		}
-
-		let filled = 0;
-		const missing = [];
-		for (const tr of summon.transports) {
-			const row = rows[String(tr.origin)];
-			if (!row) { missing.push(tr.origin); continue; }
-			fillRow(row, tr.amounts);
-			filled++;
-		}
-
-		// Wezwanie zaliczamy po kliknięciu przycisku gry – tylko raz, nawet przy kilku przyciskach,
-		// i tylko jeśli to wezwanie jest nadal pierwsze w planie (ochrona przed podwójnym odhaczeniem)
-		// Tylko przyciski wysyłające formularz – inny przycisk .btn (np. zaznaczania) nie może odhaczyć wezwania.
-		// Gdy formularz nie ma przycisku typu submit, zostaje dotychczasowe zachowanie (wszystkie .btn).
-		const form = $('form[name=call-resources]');
-		const sendButtons = form.find(':submit').length ? form.find(':submit') : form.find('.btn');
-		let counted = false;
-		sendButtons.off('click.' + NS).on('click.' + NS, function () {
-			// Gra wysyła wezwanie bez przeładowania strony – zdejmujemy kursor z przycisku,
-			// żeby kolejny Enter nie wysłał pustego formularza
-			setTimeout(() => { if (document.activeElement) { document.activeElement.blur(); } }, 0);
-			if (counted) { return; }
-			counted = true;
-			const current = loadPlan();
-			if (!current || String(current.summons[0].destination) !== String(summon.destination)) { return; }
-			current.summons.shift();
-			if (current.summons.length) {
-				storageSet('plan', current);
-			} else {
-				storageRemove('plan');
-			}
+		// gra nie obsługuje podmienionego formularza, więc zaznaczanie wiosek robimy sami; wysyła go sama przeglądarka
+		$(newForm).on('change', 'input[name="select-village"]', function () {
+			const row = getCallRows()[String($(this).closest('tr').attr('data-village'))];
+			if (row) { showFields(row, this.checked); }
+		}).on('change', 'input[name="select-all"], .select-all-trigger', function () {
+			const on = this.checked;
+			Object.values(getCallRows()).forEach(row => { row.checkbox.checked = on; showFields(row, on); });
 		});
 
-		// Kursor na przycisku gry – Enter wysyła wezwanie (jedno naciśnięcie = jedna akcja gracza)
-		const submit = sendButtons.first();
-		if (submit[0]) { submit[0].focus(); }
+		const cell = doc.find('#menu_row2_village');
+		const target = (cell.text().trim() || 'ID ' + plan.summons[0].destination) + ' ' + cell.closest('tr').find('b.nowrap').first().text().trim();
+		$('#' + NS + '_banner').remove();
+		$(newForm).before(`<div id="${NS}_banner" class="info_box" style="margin:5px 0"><div class="content"><b>${NAME}:</b> ` +
+			`${tx('wezwanie do wioski', 'request to village')} <b>${$('<div>').text(target).html()}</b></div></div>`);
+	}
 
-		const left = plan.summons.length - 1;
-		let msg = `${NAME}: wypełniono ${filled} wiosek. Sprawdź i naciśnij Enter (albo kliknij „Poproś o surowce”).`;
-		msg += left ? ` Potem kliknij skrypt – wczyta i wypełni następne wezwanie (zostało: ${left}).` : ' To ostatnie wezwanie z planu.';
-		if (missing.length) {
-			msg += `<br><b>Brak na liście ${missing.length} wiosek wysyłających</b> – wybierz grupę [wszystkie] ` +
-				'i ustaw „Liczba wiosek na stronie” co najmniej na liczbę swoich wiosek.';
+	// Jakiej części wiosek ubyło kupców albo surowców od kliknięcia (wioska bez wolnych kupców znika z listy); 0 = wezwanie nie poszło
+	const sentShare = (rows, checks) => checks.filter(c => !rows[c.id] || rows[c.id].traders < c.traders ||
+		c.amounts.some((n, i) => n > 0 && rows[c.id].resources[i] < c.resources[i] - n / 2)).length / checks.length;
+	const planText = () => localStorage.getItem(storageKey('plan'));
+	// Oddaje graczowi pusty formularz: nic starego się nie wyśle, a własne wezwanie da się zrobić ręcznie
+	function resetForm() {
+		if (!$('#' + NS + '_banner').length) { return; }   // formularz gry, nie nasz
+		$('form[name=call-resources]').find(':submit, .btn').off('click.' + NS);
+		Object.values(getCallRows()).forEach(clearRow);
+	}
+	function savePlanState(plan) { if (plan.summons.length) { storageSet('plan', plan); } else { storageRemove('plan'); } }
+
+	const unsureText = '<br>' + tx('Nie mam pewności, czy poprzednie wezwanie poszło w całości. Sprawdź je w Transportach.', 'It is not certain that the last request was sent in full. Check it in Transports.');
+
+	async function executeOnCallScreen() {
+		let seen = planText();
+		const plan = loadPlan();
+		if (!plan) { resetForm(); notify(noPlanMessage()); return; }
+		const changed = () => {
+			if (planText() === seen) { return false; }
+			resetForm();
+			notify(NAME + ': ' + tx('plan zmienił się w międzyczasie, np. w drugiej karcie. Kliknij skrypt jeszcze raz.', 'the plan has changed in the meantime, e.g. in another tab. Click the script again.'));
+			return true;
+		};
+		const save = () => { savePlanState(plan); seen = planText(); };
+
+		// 1. Ostatnio kliknięte wezwanie skreślamy dopiero, gdy naprawdę poszło
+		let repeated = false, unsure = false;
+		if (plan.sent) {
+			// ślad na stronie wczytanej po kliknięciu jest pewny; w innym razie sprawdzamy na świeżo pobranym formularzu
+			let rows = getCallRows();
+			const fresh = performance.timeOrigin > plan.sentAt && plan.sent.every(c => rows[c.id]);
+			let share = fresh ? sentShare(rows, plan.sent) : 0;
+			if (!share) {
+				await loadCallFormFor(plan);
+				if (changed()) { return; }
+				share = sentShare(getCallRows(), plan.sent);
+			}
+			const age = Date.now() - (plan.sentAt || 0);
+			if (!share && age >= 0 && age < 15000) {
+				resetForm();
+				notify(NAME + ': ' + tx('gra jeszcze nie potwierdziła wezwania. Kliknij skrypt za kilka sekund.', 'the game has not confirmed the request yet. Click the script in a few seconds.'));
+				return;
+			}
+			// po dłuższej przerwie kupcy mogli już wrócić, więc brak śladu niczego nie dowodzi: nie wypełniamy drugi raz, tylko ostrzegamy
+			const tooLate = age < 0 || age > 120000;
+			if (share || tooLate) { plan.summons.shift(); unsure = share < 1; } else { repeated = true; }
+			delete plan.sent; delete plan.sentAt;
+			save();
+			if (!plan.summons.length) { resetForm(); notify(NAME + ': ' + tx('plan wykonany.', 'the plan is complete.') + (unsure ? unsureText : ''), 'SuccessMessage'); return; }
 		}
-		notify(msg, 'SuccessMessage');
+
+		// 2. Wypełniamy następne, najwyżej tym, co wioski mają teraz
+		const summon = plan.summons[0];
+		const ids = summon.transports.map(tr => String(tr.origin));
+		await loadCallFormFor(plan);
+		if (changed()) { return; }
+		const rows = getCallRows();
+		let filled = 0, reduced = 0;
+		for (const tr of summon.transports) {
+			const row = rows[String(tr.origin)];
+			const have = row ? tr.amounts.map((n, i) => Math.min(n, row.resources[i])) : [0, 0, 0];
+			const sum = have[0] + have[1] + have[2], carry = row ? row.traders * MERCHANT_CAPACITY : 0;
+			const amounts = sum > carry ? have.map(n => Math.floor(n * carry / sum)) : have;
+			if (amounts.some((n, i) => n < tr.amounts[i])) { reduced++; }
+			if (amounts.some(n => n > 0)) { fillRow(row, amounts); filled++; }
+		}
+		const left = plan.summons.length - 1;
+		const next = left ? tx(` Potem kliknij skrypt, wypełni następne (zostało: ${left}).`, ` Then click the script to fill in the next one (${left} left).`) : tx(' To ostatnie wezwanie z planu.', ' This is the last request of the plan.');
+		if (!filled) {
+			plan.summons.shift(); save(); resetForm();
+			notify(NAME + ': ' + tx('wioski z tego wezwania nie mają już surowców albo kupców, więc je pomijam.', 'the villages of this request have no resources or merchants left, so it is skipped.') +
+				(left ? tx(' Kliknij skrypt, wypełni następne.', ' Click the script to fill in the next one.') : ''));
+			return;
+		}
+
+		// 3. Kliknięcie gracza: zapamiętujemy, co wysyła; drugie kliknięcie i druga karta nie wyślą tego samego
+		const form = $('form[name=call-resources]');
+		const sendButtons = form.find(':submit').length ? form.find(':submit') : form.find('.btn');
+		sendButtons.off('click.' + NS).on('click.' + NS, function (e) {
+			const stop = text => { e.preventDefault(); e.stopImmediatePropagation(); notify(NAME + ': ' + text); };
+			// Gra wysyła bez przeładowania – zdejmujemy kursor z przycisku, żeby kolejny Enter nic nie wysłał
+			setTimeout(() => { if (document.activeElement) { document.activeElement.blur(); } }, 0);
+			const current = storageGet('plan');
+			if (!isPlan(current) || current.sent || current.timestamp !== plan.timestamp || String(current.summons[0].destination) !== String(summon.destination)) {
+				stop(tx('to wezwanie było już kliknięte albo jest nieaktualne. Kliknij skrypt.', 'this request has already been clicked or is out of date. Click the script.'));
+				return;
+			}
+			const checks = Object.entries(getCallRows()).filter(([, row]) => row.checkbox.checked)
+				.map(([id, row]) => ({ id, amounts: row.fields.map(f => toNumber($(f).val())), resources: row.resources, traders: row.traders }))
+				.filter(c => c.amounts.some(n => n > 0));
+			if (!checks.length) {
+				current.summons.shift(); savePlanState(current);
+				stop(tx('nic nie zaznaczono, więc pomijam to wezwanie.', 'nothing is selected, so this request is skipped.') + (left ? tx(' Kliknij skrypt, wypełni następne.', ' Click the script to fill in the next one.') : ''));
+				return;
+			}
+			current.sent = checks; current.sentAt = Date.now();
+			storageSet('plan', current);
+			if (!(storageGet('plan') || {}).sent) { stop(tx('brak miejsca w pamięci przeglądarki, więc nie wysyłam.', 'no space left in the browser storage, so nothing is sent.')); }
+		});
+
+		// Kursor na przycisku gry – Enter wysyła wezwanie (jedno naciśnięcie = jedno wezwanie)
+		if (sendButtons[0]) { sendButtons[0].focus(); }
+		notify(`${NAME}: ` + (repeated ? '<b>' + tx('nie widzę śladu poprzedniego wezwania, więc wypełniłem je jeszcze raz. Najpierw sprawdź „Nadchodzące surowce”.', 'there is no sign of the last request, so it is filled in again. Check “Incoming resources” first.') + '</b> ' : '') +
+			tx('sprawdź i kliknij „Poproś o surowce” albo naciśnij Enter.', 'check it and click “Request resources” or press Enter.') + next +
+			(unsure ? unsureText : '') +
+			(reduced ? '<br>' + tx(`${reduced} ${plural(reduced, 'wioska ma', 'wioski mają', 'wiosek ma')} teraz mniej niż w planie, więc pójdzie mniej.`, `${reduced} ${reduced === 1 ? 'village has' : 'villages have'} less than planned now, so less will be sent.`) : ''),
+			repeated ? 'ErrorMessage' : 'SuccessMessage');
 	}
 
 	// ---------- Start ----------
+
+	// jedno uruchomienie naraz: gra potrafi wykonać skrót dwa razy, a gracz kliknąć, zanim poprzednie skończy
+	const sinceStart = Date.now() - (window[NS + '_lastRun'] || 0);
+	if ((sinceStart >= 0 && sinceStart < 500) || window[NS + '_running']) { return; }
+	window[NS + '_lastRun'] = Date.now();
+	window[NS + '_running'] = true;
 
 	try {
 		// Panel działa w każdym przeglądzie wiosek (dane i tak są pobierane z Produkcji),
@@ -980,35 +1043,37 @@
 
 		if (isProd) {
 			if ($('#' + NS).length) { $('#' + NS).remove(); return; } // drugie kliknięcie chowa panel
-			notify(NAME + ': wczytywanie wiosek…', 'InfoMessage', 1500);
-			if (!$('#content_value').length) { throw 'Nie znaleziono treści strony – włącz wersję gry na komputer.'; }
+			notify(NAME + ': ' + tx('wczytuję wioski…', 'loading villages…'), 'InfoMessage', 1500);
+			if (!$('#content_value').length) { throw tx('Uruchom skrypt w wersji gry na komputer.', 'Run the script in the desktop version of the game.'); }
 			const settings = loadSettings();
-			const villages = await fetchVillages();
+			const [villages] = await Promise.all([fetchVillages(), loadSpeed()]);
 			renderPanel(villages, settings);
 			return;
 		}
 
 		if (isCall) {
-			const plan = loadPlan();
-			if (!plan) {
-				notify(noPlanMessage());
-				return;
-			}
-			await executeOnCallScreen(plan);
+			await executeOnCallScreen();
 			return;
 		}
 
 		const plan = loadPlan();
+		if (plan && plan.sent && plan.summons.length === 1 && Math.abs(Date.now() - (plan.sentAt || 0)) > 120000) {   // ostatnie wezwanie kliknięto dawno, nie ma już czego sprawdzać
+			storageRemove('plan');
+			notify(NAME + ': ' + tx('plan wykonany.', 'the plan is complete.') + unsureText, 'SuccessMessage');
+			return;
+		}
 		if (plan) {
 			location.href = callUrl(plan);
 		} else {
 			// Poza Przeglądami i bez planu: przejście do Przeglądy > Produkcja bieżącej wioski
 			// (np. https://zz1.tribalwars.works/game.php?village=2708&screen=overview_villages&mode=prod).
 			// Tam kolejne kliknięcie skryptu otworzy panel.
-			location.href = '/game.php?village=' + game_data.village.id + '&screen=overview_villages&mode=prod' + sitterParam();
+			location.href = '/game.php?village=' + game_data.village.id + '&screen=overview_villages&mode=prod&group=0&page=-1' + sitterParam();
 		}
 	} catch (ex) {
-		notify(NAME + ': ' + ex);
+		notify(NAME + ': ' + errorText(ex));
 		console.error(NAME, ex);
+	} finally {
+		window[NS + '_running'] = false;
 	}
 })();
