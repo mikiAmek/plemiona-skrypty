@@ -1,5 +1,5 @@
 /*
- * Planer Obstaw v1.6.0
+ * Planer Obstaw v1.6.1
  *
  * Plac → Masowe wsparcie: planuje obstawę z wielu wiosek tak, żeby wojska wyszły z nich równo,
  * i wpisuje kolejne partie do formularza gry. Na profilu wioski otwiera masowe wsparcie z tym celem.
@@ -297,7 +297,7 @@
 
 	// ======================= Część przeglądarkowa (DOM) =======================
 	const NS = 'po-planner-v1';
-	const VERSION = '1.6.0';
+	const VERSION = '1.6.1';
 	const PREF_KEY = 'planer-obstaw.settings.v1';
 	const PLAN_PREFIX = 'planer-obstaw.plan.v3:';
 	const PLAN_TTL_DAYS = 14;
@@ -667,7 +667,8 @@
 			#${NS}.ready [data-k=body]{order:1;margin-top:10px}
 			#${NS}.ready .main{width:auto;font-size:14px;padding:9px 12px}
 			#${NS} .more a,#${NS} .links a{display:inline-block;padding:8px 0;font-size:14px}
-			#${NS} .bt tr{display:grid;grid-template-columns:22px 1fr auto;border-top:1px solid #d3bd8a;padding:4px 0}
+			#${NS} .bt tr{display:grid;grid-template-columns:26px 1fr auto;border:1px solid #d3bd8a;border-radius:3px;background:#fff5da;padding:4px;margin-bottom:6px}
+			#${NS} .bt td{background:none;border:0}
 			#${NS} .bt tr:first-child{display:none}
 			#${NS} .bt td:nth-child(2){grid-column:2/4}
 			#${NS} .bt td:nth-child(3){grid-column:2}
@@ -1218,7 +1219,7 @@
 		const offText = off ? `<br>${tx(`w tym ${fmt(off)} offa`, `including ${fmt(off)} offense`)}` : '';
 		let html = `<table class="vis res"><tr><th style="width:50%">${already ? tx('Dobrane', 'Added') : tx('Obstawa', 'Support')}</th><th>${tx('Wioski', 'Villages')}</th></tr>
 			<tr><td class="top"><b>${fmt(p.deff)}</b>${kind()}${o.inputMode === 'packs' ? tx(`, czyli ${fmt(Math.floor(p.deff / size))} z ${ofPacks(Math.ceil(p.wantDeff / size))}`, `, ${fmt(Math.floor(p.deff / size))} of ${packsText(Math.ceil(p.wantDeff / size))}`) : ''}${offText}</td>
-			<td class="top"><b>${fmt(p.stats?.villages ?? new Set(p.batches.flatMap(b => b.rows.map(r => r[0]))).size)}</b>${p.stats?.maxDeff ? (p.stats.minDeff === p.stats.maxDeff ? tx(`po ${fmt(p.stats.maxDeff)} ${kind()} z każdej`, `${fmt(p.stats.maxDeff)} ${kind()} from each`) : tx(`po ${fmt(p.stats.minDeff)}–${fmt(p.stats.maxDeff)} ${kind()} z każdej`, `${fmt(p.stats.minDeff)}–${fmt(p.stats.maxDeff)} ${kind()} from each`)) : ''}</td></tr></table>`;
+			<td class="top"><b>${fmt(p.stats?.villages ?? new Set(p.batches.flatMap(b => b.rows.map(r => r[0]))).size)}</b>${p.stats?.maxDeff ? (p.stats.villages === 1 ? tx(`wysyła ${fmt(p.stats.maxDeff)} ${kind()}`, `sends ${fmt(p.stats.maxDeff)} ${kind()}`) : p.stats.minDeff === p.stats.maxDeff ? tx(`po ${fmt(p.stats.maxDeff)} ${kind()} z każdej`, `${fmt(p.stats.maxDeff)} ${kind()} from each`) : tx(`po ${fmt(p.stats.minDeff)}–${fmt(p.stats.maxDeff)} ${kind()} z każdej`, `${fmt(p.stats.minDeff)}–${fmt(p.stats.maxDeff)} ${kind()} from each`)) : ''}</td></tr></table>`;
 		if (lack || lackSpy) { html += `<div class="bar"><span><b class="warn">${tx('Brakuje', 'Missing')}: ${amount(lack, lackSpy)}.</b> ${esc(state.why || '')}</span></div>`; }
 
 		// Najważniejszy wiersz: co teraz zrobić
@@ -1233,7 +1234,7 @@
 			const n = state.pending.batch, v = verdict();
 			const YES = ['sent', tx('Tak, wysłana', 'Yes, sent')], NO = ['unsent', tx('Nie, wpisz jeszcze raz', 'No, fill in again')];
 			const was = tx(`Czy partia ${n + 1} została wysłana?`, `Was batch ${n + 1} sent?`), check = (state.pending.why ? tx('Gra odmówiła: ', 'The game refused: ') + esc(state.pending.why) + '. ' : '') + tx('Sprawdź rozkazy w grze.', 'Check your commands in the game.');
-			const [text, list] = v.unknown ? [`${was} <span class="g">${tx(`Nie widać tu ${v.unknown} z ${v.total} jej wiosek.`, `${v.unknown} of its ${vil(v.total)} ${v.unknown === 1 ? 'is' : 'are'} not shown here.`)}</span>`, [YES, NO]]
+			const [text, list] = v.unknown ? [`${was} <span class="g">${tx(`Nie widać tu ${v.unknown} z ${v.total} jej wiosek.`, `${v.unknown} of its ${vil(v.total)} ${v.unknown === 1 ? 'is' : 'are'} not shown here.`)}${state.pending.why ? ' ' + check : ''}</span>`, [YES, NO]]
 				: v.sent === v.total ? [`${was} <span class="g">${state.pending.why ? check : gameError() ? tx('Gra pokazała błąd.', 'The game has shown an error.') + ' ' + check : !clicked() ? tx('Tych wojsk nie ma już w wioskach, ale nie kliknięto wysyłania tej partii.', 'These troops are no longer in the villages, but sending this batch was not clicked.') : tx('Z wiosek ubyło więcej wojsk, niż było w tej partii.', 'More troops have left the villages than there were in this batch.') + ' ' + check}</span>`, clicked() ? [YES, NO] : [NO, YES]]
 				: v.sent ? [`${tx(`Partia ${n + 1}: wojska wyszły z ${v.sent} z ${v.total} ${v.total === 1 ? 'wioski' : 'wiosek'}.`, `Batch ${n + 1}: the troops have left ${v.sent} of ${vil(v.total)}.`)} <span class="g">${clicked() ? check : tx('Nie kliknięto jednak wysyłania tej partii.', 'But sending this batch was not clicked.')}</span>`,
 					(list => (clicked() ? list : list.reverse()))([['partial', tx(`${form3(v.sent, 'Wysłała', 'Wysłały', 'Wysłało')} ${vil(v.sent)}, dalej`, `${vil(v.sent)} sent, continue`)], ['sent', tx('Wysłały wszystkie', 'All of them sent')], ['unsent', tx('Nie wyszła, wpisz jeszcze raz', 'Not sent, fill in again')]])]
