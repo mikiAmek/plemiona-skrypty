@@ -1,13 +1,15 @@
 /*
- * Planer obstaw v1.4.0
+ * Planer Obstaw v1.5.0
  *
- * Masowe wsparcie (Plac → Masowe wsparcie): planuje stałą obstawę z wielu wiosek tak, żeby
- * straty i czas odbudowy rozłożyły się równo, i wpisuje kolejne partie do formularza gry.
- * Na profilu wioski celu: uruchomienie przechodzi do masowego wsparcia z tym celem.
+ * Plac → Masowe wsparcie: planuje obstawę z wielu wiosek tak, żeby wojska wyszły z nich równo,
+ * i wpisuje kolejne partie do formularza gry. Na profilu wioski otwiera masowe wsparcie z tym celem.
  *
- * Skrypt niczego nie wysyła i nie klika przycisku wysyłania. Każdą partię wysyłasz sam
- * przyciskiem gry „Wysyłanie wsparcia”. Czyta tylko wyświetloną stronę – bez zapytań do serwera.
- * Plan i postęp zapisuje w pamięci przeglądarki (localStorage), osobno dla świata, konta i celu.
+ * Skrypt niczego nie wysyła. Każdą partię wysyłasz sam przyciskiem gry „Wysyłanie wsparcia”.
+ * Czyta tylko otwartą stronę, bez zapytań do serwera. Plan i postęp zapisuje w pamięci
+ * przeglądarki (localStorage), osobno dla świata, konta i celu.
+ *
+ * EN: plans support from many villages (Rally point → Mass support) and fills in the game form.
+ * It never sends anything by itself.
  */
 (function () {
 	'use strict';
@@ -293,32 +295,38 @@
 
 	// ======================= Część przeglądarkowa (DOM) =======================
 	const NS = 'po-planner-v1';
-	const VERSION = '1.4.0';
+	const VERSION = '1.5.0';
 	const PREF_KEY = 'planer-obstaw.settings.v1';
 	const PLAN_PREFIX = 'planer-obstaw.plan.v3:';
 	const PLAN_TTL_DAYS = 14;
-	const LABEL = { spear: 'Piki', sword: 'Miecze', archer: 'Łuki', heavy: 'CK', spy: 'Zwiad' };
-	const fmt = n => Number(n || 0).toLocaleString('pl-PL');
-	// Odmiana: 1 wioska, 2–4 wioski, 5+ wiosek (12–14 wiosek); tak samo partia/paczka
-	const plural = (n, one, few, many) => {
-		const t = n % 100, u = n % 10;
-		return `${fmt(n)} ${n === 1 ? one : u >= 2 && u <= 4 && (t < 12 || t > 14) ? few : many}`;
-	};
-	const vil = n => plural(n, 'wioska', 'wioski', 'wiosek');
 	const gd = typeof game_data === 'object' && game_data ? game_data : {};
-
-	const toast = (text, bad) => {
-		if (typeof UI === 'object' && UI) {
-			if (bad && UI.ErrorMessage) { UI.ErrorMessage(text, 5000); return; }
-			if (!bad && UI.SuccessMessage) { UI.SuccessMessage(text, 3000); return; }
-		}
-		window.alert(text);
+	const PL = String(gd.locale || 'pl').indexOf('pl') === 0;
+	const tx = (pl, en) => (PL ? pl : en);   // po polsku na polskich światach, na innych po angielsku
+	const NAME = tx('Planer Obstaw', 'Mass Support Planner');
+	const UNIT_NAMES = {
+		spear: tx('Pikinier', 'Spear fighter'), sword: tx('Miecznik', 'Swordsman'), archer: tx('Łucznik', 'Archer'),
+		heavy: tx('Ciężki kawalerzysta', 'Heavy cavalry'), spy: tx('Zwiadowca', 'Scout')
 	};
 
-	// Ochrona przed podwójnym uruchomieniem (np. dwuklik w pasku skrótów)
-	const started = Date.now();
-	if (window[NS + '_last'] && started - window[NS + '_last'] < 500) { return; }
-	window[NS + '_last'] = started;
+	const fmt = n => String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+$)/g, PL ? '\u00a0' : ',');
+	const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+	// Odmiana: 1 wioska, 2–4 wioski, 5+ wiosek (12–14 wiosek)
+	const form3 = (n, one, few, many) => { const t = n % 100, u = n % 10; return n === 1 ? one : u >= 2 && u <= 4 && (t < 12 || t > 14) ? few : many; };
+	const vil = n => `${fmt(n)} ${tx(form3(n, 'wioska', 'wioski', 'wiosek'), n === 1 ? 'village' : 'villages')}`;
+	const packsText = n => `${fmt(n)} ${tx(form3(n, 'paczka', 'paczki', 'paczek'), n === 1 ? 'pack' : 'packs')}`;
+	const ofPacks = n => `${fmt(n)} ${n === 1 ? 'paczki' : 'paczek'}`;   // „z 1 paczki”, „z 5 paczek”
+	const deffText = n => `${fmt(n)} ${tx('deffa', 'defense')}`;
+	const spyText = n => `${fmt(n)} ${tx('zwiadu', n === 1 ? 'scout' : 'scouts')}`;
+	const amount = (deff, spy) => [deff ? deffText(deff) : '', spy ? spyText(spy) : ''].filter(Boolean).join(tx(' i ', ' and '));
+
+	const toast = text => {
+		if (typeof UI === 'object' && UI && UI.ErrorMessage) { UI.ErrorMessage(text, 5000); } else { window.alert(text); }
+	};
+
+	// Skrót wykonany dwa razy tuż po sobie liczy się jako jedno kliknięcie
+	const sinceStart = Date.now() - (window[NS + '_last'] || 0);
+	if (sinceStart >= 0 && sinceStart < 1000) { return; }
+	window[NS + '_last'] = Date.now();
 
 	// ---------- Odczyt strony ----------
 	const durationMs = text => {
@@ -335,33 +343,64 @@
 		const t = document.querySelector('#serverTime')?.textContent.match(/(\d{1,2}):(\d{2}):(\d{2})/);
 		return d && t ? new Date(+d[3], +d[2] - 1, +d[1], +t[1], +t[2], +t[3]).getTime() : null;
 	}
+	// Cel z pól formularza; null, gdy nie jest wybrany
+	function formTarget() {
+		const v = ['#inputx', '#inputy'].map(s => String(document.querySelector('#place_call_form ' + s)?.value ?? '').trim());
+		return v.every(n => /^\d{1,3}$/.test(n)) ? v.map(Number) : null;
+	}
 	function readTable() {
 		const form = document.querySelector('#place_call_form');
 		const table = form?.querySelector('#village_troup_list');
-		if (!table) { throw Error('Otwórz Plac → Masowe wsparcie (albo uruchom skrypt na profilu wioski celu).'); }
-		const x = form.querySelector('#inputx')?.value, y = form.querySelector('#inputy')?.value;
-		if (!/^\d{1,3}$/.test(x || '') || !/^\d{1,3}$/.test(y || '')) { throw Error('Nie rozpoznano celu. Wybierz cel w grze.'); }
-		const target = [+x, +y];
+		if (!table) { throw Error(tx('Otwórz Plac → Masowe wsparcie albo profil wioski, którą chcesz obstawić.', 'Open Rally point → Mass support, or the profile of the village you want to support.')); }
+		const target = formTarget();
+		if (!target) { throw Error(tx('Najpierw wybierz cel w grze.', 'Choose the target in the game first.')); }
 		const units = UNITS.filter(u => table.querySelector(`td[data-unit="${u}"][data-count]`));
 		const rows = [];
-		for (const tr of table.querySelectorAll('tr.call-village')) {
+		const lines = table.querySelectorAll('tr.call-village');
+		let fits = true;   // czy czasy w tabeli dotyczą tego celu (na telefonie cel można wpisać z palca)
+		for (const tr of lines) {
 			const id = tr.id.match(/^call_village_(\d+)$/)?.[1];
 			const cell = tr.querySelector('td');
 			const name = (cell?.querySelector('a') || cell)?.textContent.trim().replace(/\s+/g, ' ') || '';
 			const xy = coordOf(name);
 			if (!id || !xy || (xy[0] === target[0] && xy[1] === target[1])) { continue; }
+			const dist = Math.hypot(xy[0] - target[0], xy[1] - target[1]);
+			const shown = tr.children[1]?.textContent.trim() || '';
+			if (/^\d+([.,]\d+)?$/.test(shown) && Math.abs(parseFloat(shown.replace(',', '.')) - dist) > 0.6) { fits = false; }
 			const counts = zeros(), times = {};
 			for (const u of units) {
 				const td = tr.querySelector(`td[data-unit="${u}"][data-count]`);
 				counts[u] = Math.max(0, parseInt(td?.dataset.count, 10) || 0);
-				times[u] = durationMs(td?.title);
+				times[u] = durationMs(td?.title || td?.dataset.title);   // gra przenosi podpowiedź z „title” do „data-title”
 			}
-			rows.push({ id, name, xy, dist: Math.hypot(xy[0] - target[0], xy[1] - target[1]), counts, times, tr });
+			rows.push({ id, name, xy, dist, counts, times });
 		}
-		return { form, table, target, rows, units };
+		if (!fits) { rows.forEach(r => { r.times = {}; }); }
+		return { form, table, target, key: target.join('|'), rows, units, lines: lines.length, fits };
 	}
 
-	// Profil wioski → natywne masowe wsparcie z tym celem (jedno przejście strony, nic nie wysyła).
+	// Aktywna grupa: na komputerze pogrubiona pozycja menu, na telefonie lista rozwijana
+	function readGroup() {
+		const clean = t => t.trim().replace(/^[>[\s]+|[<\]\s]+$/g, '');
+		const strong = document.querySelector('strong.group-menu-item');
+		if (strong) { return { name: clean(strong.textContent), all: strong.dataset.groupId === '0' }; }
+		const select = [...document.querySelectorAll('.vis_item select')].find(s => !s.closest('#place_call_form, #command_target, #' + NS));
+		const opt = select?.selectedOptions[0];
+		return opt ? { name: clean(opt.textContent), all: /(^|group=)0(&|$)/.test(opt.value) } : { name: '', all: false };
+	}
+	const pageSizeInput = () => document.querySelector('#change_pagesize input[name="page_size"]');
+	const emptyHidden = () => !!document.querySelector('#toggle_active')?.checked;
+	// Czy na stronie widać wszystkie wioski grupy: 'yes', 'no' (na pewno brakuje) albo 'maybe' (strona jest pełna)
+	function completeness(m, group) {
+		if (document.querySelector('#content_value a.paged-nav-item')) { return 'no'; }
+		const own = Number(gd.player?.villages) || 0;
+		const size = Number(pageSizeInput()?.value) || 0;
+		if (own && m.lines >= own - 1) { return 'yes'; }
+		if (group.all && own && !emptyHidden()) { return 'no'; }
+		return size && m.lines >= size ? 'maybe' : 'yes';
+	}
+
+	// Profil wioski → masowe wsparcie z tym celem (jedno przejście strony, nic nie wysyła).
 	function supportUrl() {
 		const url = new URL(location.href);
 		const p = url.searchParams;
@@ -378,22 +417,29 @@
 		if (dest) { location.assign(dest); return; }
 	}
 
-	// Drugie kliknięcie skrótu przy otwartym panelu = główna akcja panelu
+	// Skrót przy otwartym oknie = „Następny krok”
 	const open = document.getElementById(NS);
 	if (open) { if (typeof open.poShortcut === 'function') { open.poShortcut(); } return; }
 
 	let model;
-	try { model = readTable(); } catch (e) { toast(e.message, true); return; }
+	try { model = readTable(); } catch (e) { toast(NAME + ': ' + e.message); return; }
 
-	// ---------- Zapis lokalny ----------
+	// Napisy przycisków gry bierzemy ze strony, żeby w podpowiedziach były takie same
+	const SEND = document.querySelector('#place_call_form_submit')?.value?.trim() || tx('Wysyłanie wsparcia', 'Send Support');
+	const icon = u => {
+		const src = model.table.querySelector(`img[src*="unit_${u}."]`)?.src || `${window.image_base || '/graphic/'}unit/unit_${u}.png`;
+		return `<img src="${esc(src)}" title="${UNIT_NAMES[u]}" alt="${UNIT_NAMES[u]}" width="18" height="18">`;
+	};
+
+	// ---------- Zapis w przeglądarce ----------
 	const scope = gd.world && gd.player?.id
 		? `${gd.world}:${gd.player.id}` + (String(gd.player.sitter || '0') === '0' ? '' : `:sitter:${gd.player.sitter}`)
 		: null;
 	const prefKey = scope ? `${PREF_KEY}:${scope}` : PREF_KEY;
-	const planKey = () => scope ? `${PLAN_PREFIX}${scope}:${model.target.join('|')}` : null;
+	const planKey = () => (scope ? `${PLAN_PREFIX}${scope}:${model.key}` : null);
 	const readJson = k => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (_) { return null; } };
-	// Stare plany tego skryptu (> 14 dni) są usuwane, żeby nie zapychać pamięci przeglądarki.
-	function cleanupOldPlans() {
+	// Plany starsze niż 14 dni są usuwane, żeby nie zapychać pamięci przeglądarki.
+	(function cleanupOldPlans() {
 		try {
 			const limit = Date.now() - PLAN_TTL_DAYS * 864e5;
 			for (let i = localStorage.length - 1; i >= 0; i--) {
@@ -403,30 +449,59 @@
 				if (!v || !(v.updated > limit)) { localStorage.removeItem(k); }
 			}
 		} catch (_) { /* brak dostępu do pamięci – pomijamy */ }
-	}
-	cleanupOldPlans();
+	})();
 
 	// ---------- Stan ----------
-	// state: { schema:3, target, created, updated, opts, plan:{batches:[{units,rows:[[id,sp,sw,ar,hv,spy]]}], totals, deff, wantDeff, wantSpy, shortage},
-	//          done:[indeksy], pending:{batch, at, snap:{id:[stany jednostek partii przy wpisie]}} | null }
+	// state: { schema:3, target, created, updated, opts (zamówienie i ustawienia), before (wysłane wcześniejszymi planami),
+	//   plan:{batches:[{units,rows:[[id,pik,miecz,łuk,ck,zwiad]]}], totals, deff, wantDeff, wantSpy, shortage, stats},
+	//   done:[nr partii], got:{nr: ile naprawdę wyszło, gdy nie cała}, pending:{batch, at, snap:{id:[stany przy wpisie]}, group, submitted: kiedy gracz kliknął wysyłanie} | null }
 	let state = null;
 	let storedRaw = null;
-	let filledHere = false;   // partia wpisana na tej stronie (formularz jeszcze nie wysłany)
-	let guardOff = false;
-	let batchView = 0;
+	let filledHere = false;   // partia wpisana na tej stronie, jeszcze niewysłana
+	let guardOff = '';        // „Wyślę mimo to”: liczby z formularza, na które gracz się zgodził
+	let submitted = false;    // gracz kliknął już wysyłanie na tej stronie
+	let stale = false;        // plan zmienił się w innej karcie: ta strona pokazuje stare wojska, trzeba ją odświeżyć
 
-	function checkRevision() {
-		const k = planKey();
-		if (!k) { throw Error('Nie rozpoznano świata/konta – plan nie może być bezpiecznie zapisany.'); }
-		if (localStorage.getItem(k) !== storedRaw) { throw Error('Plan zmieniono w innej karcie. Zamknij planer i uruchom go ponownie.'); }
+	const isCount = n => Number.isSafeInteger(n) && n >= 0;
+	const isUnits = o => o && typeof o === 'object' && UNITS.every(u => isCount(o[u]));
+	// Uszkodzony albo niepełny zapis traktujemy jak brak planu
+	function validState(s) {
+		if (!s || s.schema !== 3 || s.target !== model.key) { return null; }
+		const p = s.plan, o = s.opts;
+		if (!p || !o || !Array.isArray(p.batches) || !p.batches.length || !Array.isArray(s.done)) { return null; }
+		const okBatch = b => b && Array.isArray(b.units) && b.units.every(u => UNITS.includes(u)) && Array.isArray(b.rows) && b.rows.length &&
+			b.rows.every(r => Array.isArray(r) && r.length === UNITS.length + 1 && /^\d+$/.test(String(r[0])) && r.slice(1).every(isCount));
+		if (!p.batches.every(okBatch) || !isUnits(p.totals) || !isUnits(p.shortage)) { return null; }
+		if (![p.deff, p.wantDeff, p.wantSpy, o.deff, o.spy, o.packSize].every(isCount)) { return null; }
+		if (!o.weights || !o.reserve || !o.enabled) { return null; }
+		s.done = [...new Set(s.done)].filter(i => p.batches[i]);
+		const got = {};
+		for (const i of s.done) { if (isUnits(s.got?.[i])) { got[i] = s.got[i]; } }
+		s.got = got;
+		if (!(s.pending && p.batches[s.pending.batch] && !s.done.includes(s.pending.batch))) { s.pending = null; }
+		if (!isUnits(s.before)) {
+			// Plan z wersji 1.4.0: „brakująca reszta” nie pamiętała, ile już wyszło – odtwarzamy to z zamówienia
+			s.before = zeros();
+			const u = DEF.find(x => o.weights[x] === 1) || DEF.find(x => o.weights[x] > 0) || 'spear';
+			s.before[u] = Math.max(0, Math.round((o.deff - p.wantDeff) / (o.weights[u] || 1)));
+			s.before.spy = Math.max(0, o.spy - p.wantSpy);
+		}
+		return s;
 	}
+	function loadState() {
+		state = null; storedRaw = null; filledHere = false; guardOff = ''; submitted = false;
+		try { if (planKey()) { storedRaw = localStorage.getItem(planKey()); state = validState(JSON.parse(storedRaw || 'null')); } } catch (_) { state = null; }
+	}
+	const OTHER_TAB = tx('Ten plan zmienił się w innej karcie. Odśwież stronę i uruchom skrypt ponownie.', 'This plan was changed in another tab. Refresh the page and run the script again.');
+	const sameStored = () => { try { return localStorage.getItem(planKey()) === storedRaw; } catch (_) { return false; } };
 	function saveState(next) {
-		checkRevision();
+		if (!planKey()) { throw Error(tx('Nie rozpoznałem świata albo konta, więc nie zapiszę planu.', 'The world or the account was not recognised, so the plan cannot be saved.')); }
+		if (!sameStored()) { throw Error(OTHER_TAB); }
 		const raw = next ? JSON.stringify({ ...next, updated: Date.now() }) : null;
 		try {
 			if (raw) { localStorage.setItem(planKey(), raw); } else { localStorage.removeItem(planKey()); }
 		} catch (_) {
-			throw Error('Pamięć przeglądarki jest pełna lub niedostępna – nie zapisano planu. Usuń stare plany albo zwolnij miejsce.');
+			throw Error(tx('Brak miejsca w pamięci przeglądarki, więc nie zapisałem planu.', 'No space left in the browser storage, so the plan was not saved.'));
 		}
 		storedRaw = raw;
 		state = next ? JSON.parse(raw) : null;
@@ -434,204 +509,204 @@
 	const packRow = r => [r.id, ...UNITS.map(u => r.send[u])];
 	const unpackRow = a => ({ id: String(a[0]), send: Object.fromEntries(UNITS.map((u, i) => [u, a[i + 1] || 0])) });
 	const batchRows = b => b.rows.map(unpackRow);
-	const batchSum = b => { const t = zeros(); batchRows(b).forEach(r => UNITS.forEach(u => { t[u] += r.send[u]; })); return t; };
-	const batchName = b => { const s = batchSum(b); return UNITS.filter(u => s[u] > 0).map(u => LABEL[u]).join(' + '); };
-	const sentTotals = () => {
-		const t = zeros();
-		if (state) { state.done.forEach(i => { const s = batchSum(state.plan.batches[i]); UNITS.forEach(u => { t[u] += s[u]; }); }); }
-		return t;
+	const add = (t, s) => { UNITS.forEach(u => { t[u] += s[u] || 0; }); return t; };
+	const batchSum = b => batchRows(b).reduce((t, r) => add(t, r.send), zeros());
+	// Wszystko, co już wyszło do tego celu: wcześniejsze plany + potwierdzone partie tego planu
+	const sentAll = () => (state ? state.done.reduce((t, i) => add(t, state.got[i] || batchSum(state.plan.batches[i])), { ...state.before }) : zeros());
+	const anyUnits = t => UNITS.some(u => t[u] > 0);
+	const nextOpen = () => (state ? state.plan.batches.findIndex((_, i) => !state.done.includes(i)) : -1);
+	const missing = () => {
+		const sent = sentAll(), o = state.opts;
+		return { deff: Math.max(0, o.deff - deffOf(sent, o.weights)), spy: Math.max(0, o.spy - sent.spy) };
 	};
-	const nextOpen = () => state ? state.plan.batches.findIndex((_, i) => !state.done.includes(i)) : -1;
 
-	// ---------- Panel ----------
-	const el = (tag, text, attrs) => {
-		const n = document.createElement(tag);
-		if (text != null) { n.textContent = text; }
-		for (const [k, v] of Object.entries(attrs || {})) { n.setAttribute(k, v); }
-		return n;
+	// ---------- Okno ----------
+	const DEFAULTS = {
+		inputMode: 'packs', packs: '100', packSize: '100', spyPer: '2', deff: '3000', spy: '60',
+		limit: '500', minPacks: '1', maxPct: '100', strategy: 'equal', split: true
 	};
-	const panel = el('section', null, { id: NS, class: 'vis' });
-	panel.append(el('style', `
-		#${NS}{padding:10px;margin:8px 0;max-width:100%;box-sizing:border-box;background:#f4e4bc;color:#38280f}
-		#${NS} *{box-sizing:border-box} #${NS} [hidden]{display:none!important}
-		#${NS} .po-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:6px 0}
-		#${NS} label.po-field{display:flex;flex-direction:column;gap:3px;min-width:0;font-weight:bold}
-		#${NS} input:not([type=checkbox]),#${NS} select{width:100%;min-width:0;min-height:30px;padding:3px}
-		#${NS} .po-row{display:flex;gap:4px} #${NS} .po-row input{flex:1}
-		#${NS} .po-actions{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
-		#${NS} .po-actions .btn{min-height:34px;white-space:normal;margin:0}
-		#${NS} .po-main{font-weight:bold;min-height:40px!important}
-		#${NS} label.btn{display:inline-flex;align-items:center;justify-content:center;cursor:pointer;min-height:34px;padding:2px 8px}
-		#${NS} .po-scroll{max-width:100%;overflow:auto}
-		#${NS} table{width:100%;border-collapse:collapse} #${NS} td,#${NS} th{padding:3px 4px;white-space:nowrap;text-align:right}
-		#${NS} td:first-child,#${NS} th:first-child{text-align:left}
-		#${NS} .po-note{font-size:12px;line-height:1.4;margin:4px 0}
-		#${NS} .po-warn{color:#9d1e16;font-weight:bold} #${NS} .po-ok{color:#245b20;font-weight:bold}
-		#${NS} .po-box{border:1px solid #c1a264;background:#fff5da;padding:8px;margin:8px 0}
-		#${NS} h3{margin:0 0 4px} #${NS} details>summary{cursor:pointer;font-weight:bold;margin:6px 0;min-height:28px}
-		#${NS} .po-sec{font-weight:bold;margin:12px 0 2px;padding-bottom:2px;border-bottom:1px solid #c1a264}
-		#${NS} .po-hint{display:block;font-weight:normal;font-size:11px;line-height:1.35;color:#6b5434;margin:2px 0}
-		#${NS} .po-check{margin:4px 0} #${NS} td input[type=number]{max-width:90px}
-		@media(max-width:560px){#${NS} .po-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-			#${NS} input,#${NS} select{font-size:16px} #${NS} .po-actions .btn{flex:1 1 45%}}
-	`));
-	panel.append(el('h3', `Planer obstaw • v${VERSION}`));
-	const header = el('p', '', { class: 'po-ok' });
-	const avail = el('p', '', { class: 'po-note' });
-	panel.append(header, avail);
-	function showHeader() {
-		header.textContent = `Cel: ${model.target.join('|')} • Wiosek na stronie: ${model.rows.length}`;
-		const t = zeros();
-		model.rows.forEach(r => model.units.forEach(u => { t[u] += r.counts[u]; }));
-		avail.textContent = 'W wioskach na stronie: ' + model.units.map(u => `${LABEL[u]} ${fmt(t[u])}`).join(' • ');
-	}
-	showHeader();
+	const DEFAULT_ON = { spear: true, sword: false, archer: true, heavy: true, spy: true };   // miecznik idzie najwolniej
+	const units = model.units, defUnits = units.filter(u => u !== 'spy');
+	const num = (k, label, cls) => `<input type="text" inputmode="numeric" maxlength="9" autocomplete="off" class="n ${cls || ''}" data-f="${k}" aria-label="${label}">`;
+	const radio = (name, value, text) => `<label><input type="radio" name="${NS}_${name}" value="${value}"> <b>${text}</b></label>`;
+	const when = (k, name) => `<span class="nw"><b>${name}</b> <input type="date" class="date" data-f="${k}D" aria-label="${name}: ${tx('data', 'date')}"> ` +
+		`<input type="text" inputmode="numeric" maxlength="2" autocomplete="off" class="time" data-f="${k}H" aria-label="${name}: ${tx('godzina', 'hour')}" placeholder="–"><b>:</b>` +
+		`<input type="text" inputmode="numeric" maxlength="2" autocomplete="off" class="time" data-f="${k}M" aria-label="${name}: ${tx('minuty', 'minutes')}" placeholder="–"></span>`;
+	const cells = (list, draw) => list.map(u => `<td class="c">${draw(u)}</td>`).join('');
+	const link = (act, text) => `<a href="#" role="button" data-act="${act}">${text}</a>`;
+	const btn = (act, text, cls) => `<input type="button" class="btn ${cls || ''}" data-act="${act}" value="${esc(text)}">`;
 
-	// Na wierzchu tylko to, co zmienia się przy każdej obstawie; reszta w „Więcej ustawień”.
-	const mainBox = el('div');
-	const grid = el('div', null, { class: 'po-grid' });
-	const modeInfo = el('p', '', { class: 'po-note' });
-	mainBox.append(grid, modeInfo);
-	const settingsBox = el('details');
-	settingsBox.append(el('summary', 'Więcej ustawień'));
-	panel.append(mainBox, settingsBox);
-	const section = (title, hint) => {
-		settingsBox.append(el('div', title, { class: 'po-sec' }));
-		if (hint) { settingsBox.append(el('p', hint, { class: 'po-hint' })); }
-		const g = el('div', null, { class: 'po-grid' });
-		settingsBox.append(g);
-		return g;
-	};
-	const fields = {};
-	function field(key, label, type, value, options, parent, hint) {
-		const wrap = el('label', label, { class: 'po-field' });
-		let input;
-		if (type === 'select') {
-			input = el('select');
-			options.forEach(([v, l]) => input.append(el('option', l, { value: v })));
-		} else {
-			input = el('input', null, { type });
-			if (type === 'number') { input.min = '0'; input.step = '1'; }
-		}
-		input.value = value;
-		input.setAttribute('aria-label', label);
-		wrap.append(input);
-		if (hint) { wrap.append(el('span', hint, { class: 'po-hint' })); }
-		(parent || grid).append(wrap);
-		fields[key] = input;
-		return wrap;
-	}
-	// Wartości domyślne (także dla „Przywróć domyślne”)
-	// Wartości domyślne (także dla „Przywróć domyślne”). Zapis jak w rozkazach plemienia:
-	// „1 paczka = 100 jednostek, CK liczymy jako 4, na każdą paczkę 2 zwiadu”.
-	const DEFAULTS = { inputMode: 'packs', packs: 30, packSize: 100, spyPer: 2, deff: 3000, spy: 60, limit: 500, minPacks: 1, maxPct: 100, strategy: 'equal', after: '', before: '' };
+	const panel = document.createElement('div');
+	panel.id = NS;
+	panel.className = 'vis vis_item';
+	panel.innerHTML = `<style>
+		#${NS}{margin:0 0 10px;padding:8px;line-height:18px;text-align:left;box-sizing:border-box;max-width:100%}
+		#${NS} [hidden]{display:none!important}
+		#${NS} label{display:inline;float:none;margin:0;font-weight:normal;cursor:pointer}
+		#${NS} input,#${NS} img,#${NS} select{vertical-align:middle}
+		#${NS} input[type=radio],#${NS} input[type=checkbox]{margin:0 3px 0 0}
+		#${NS} table{width:100%;margin:0 0 6px}
+		#${NS} .head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:2px 16px;margin-bottom:6px}
+		#${NS} .head h3{margin:0}
+		#${NS} .head h3 a{font-size:11px;font-weight:normal;margin-left:10px;white-space:nowrap}
+		#${NS} .name{width:125px}
+		#${NS} .u{table-layout:fixed}
+		#${NS} .c{text-align:center;padding-left:0;padding-right:0}
+		#${NS} .tile{display:inline-block;position:relative;box-sizing:border-box;min-width:34px;padding:3px 7px;border:1px solid #c1a264;border-radius:3px;background:#fff5da;text-align:center}
+		#${NS} .tile input{position:absolute;opacity:0;width:0;height:0;margin:0}
+		#${NS} .tile img{opacity:.35}
+		#${NS} .tile.on{background:#c4f0a8;border-color:#4a8a1e}
+		#${NS} .tile.on img{opacity:1}
+		#${NS} .tile:focus-within{box-shadow:0 0 0 1px #2b1600}
+		#${NS} .n,#${NS} .time{box-sizing:border-box;text-align:center;width:52px}
+		#${NS} .n.s{width:36px}
+		#${NS} .time{width:28px;margin:0 2px}
+		#${NS} .date{box-sizing:border-box;width:112px}
+		#${NS} .l{line-height:27px}
+		#${NS} .top{vertical-align:top}
+		#${NS} .nw{white-space:nowrap}
+		#${NS} [data-k=info]>span+span{margin-left:10px}
+		#${NS} .gap{margin-right:14px;white-space:nowrap}
+		#${NS} .bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;min-height:30px;margin-bottom:6px}
+		#${NS} .bar>span{flex:1 1 200px}
+		#${NS} .btn{margin:0;flex:none}
+		#${NS} .big{font-size:14px;padding:4px 12px}
+		#${NS} .res td{padding:4px}
+		#${NS} .res b{font-size:16px;margin-right:6px}
+		#${NS} .g{color:#7a6a4a}
+		#${NS} .warn{color:#b00000}
+		#${NS} .more{margin:2px 4px 8px}
+		#${NS} .links a{margin-right:16px;font-weight:normal}
+		#${NS} .scroll{max-width:100%;max-height:400px;overflow:auto;margin-top:6px}
+		#${NS} textarea{box-sizing:border-box;width:100%;margin-top:6px}
+		@media (max-width:640px){
+			#${NS}{font-size:14px;line-height:21px;max-width:min(100%,calc(100vw - 12px))}
+			#${NS} .bt td a{display:inline-block;padding:9px 6px;margin:-9px -6px}
+			#${NS} table{font-size:14px}
+			#${NS} .head{display:block}
+			#${NS} .head h3{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;margin-bottom:4px}
+			#${NS} .head h3 a{font-size:13px;margin:0;padding:8px 0}
+			#${NS} [data-k=info]>span{display:block;margin:0!important;white-space:normal}
+			#${NS} .n,#${NS} .time,#${NS} .date,#${NS} select{font-size:16px;height:38px;padding:2px}
+			#${NS} .n{width:54px}
+			#${NS} .n.s,#${NS} .time{width:40px}
+			#${NS} .date{width:130px}
+			#${NS} select{max-width:100%}
+			#${NS} input[type=radio],#${NS} input[type=checkbox]{width:20px;height:20px}
+			#${NS} .l{line-height:44px}
+			#${NS} .l>div{padding-left:28px}
+			#${NS} .l>div>label:first-child{margin-left:-28px}
+			#${NS} .l>div>label input[type=radio]{margin-right:8px}
+			#${NS} .set tr{display:block}
+			#${NS} .set td{display:block;width:auto}
+			#${NS} .set .name{font-weight:bold;line-height:21px}
+			#${NS} .u tr{display:grid;grid-template-columns:repeat(${units.length},1fr);gap:0 4px}
+			#${NS} .u .name{grid-column:1/-1;width:auto;font-weight:bold}
+			#${NS} .u .tile{display:block;padding:9px 0}
+			#${NS} .u .tile img{width:24px;height:24px}
+			#${NS} .u .n{width:100%}
+			#${NS} .btn{font-size:14px;line-height:20px;padding:9px 12px;white-space:normal}
+			#${NS} .bar{gap:8px}
+			#${NS} .bar>span{flex:1 1 100%}
+			#${NS} .main,#${NS} .big{width:100%;font-size:16px;padding:11px 12px}
+			#${NS}.ready{display:flex;flex-direction:column}
+			#${NS}.ready .planbar{order:1;margin-top:10px}
+			#${NS}.ready .main{width:auto;font-size:14px;padding:9px 12px}
+			#${NS} .more a,#${NS} .links a{display:inline-block;padding:8px 0;font-size:14px}
+			#${NS} .bt tr{display:grid;grid-template-columns:22px 1fr auto;border-top:1px solid #d3bd8a;padding:4px 0}
+			#${NS} .bt tr:first-child{display:none}
+			#${NS} .bt td:nth-child(2){grid-column:2/4}
+			#${NS} .bt td:nth-child(3){grid-column:2}
+			#${NS} .bt td:nth-child(4){grid-column:2/4;grid-row:3}
+			#${NS} .bt td:nth-child(5){grid-column:3;grid-row:2;text-align:right}
+		}</style>
+		<div class="head"><h3><span>${NAME} <small>v${VERSION}</small></span><a href="#" role="button" data-act="toggle"></a></h3><span data-k="info"></span></div>
+		<div data-k="notice"></div>
+		<div data-k="settings">
+			<table class="vis u">
+				<tr><td class="name">${tx('Wysyłaj', 'Send')}</td>${cells(units, u => `<label class="tile" title="${UNIT_NAMES[u]}"><input type="checkbox" data-on="${u}" aria-label="${tx('Wysyłaj', 'Send')}: ${UNIT_NAMES[u]}">${icon(u)}</label>`)}</tr>
+				<tr><td class="name">${tx('Do wysłania', 'Available')}</td>${cells(units, u => `<span data-have="${u}"></span>`)}</tr>
+				<tr><td class="name">${tx('Zostaw w wiosce', 'Keep in village')}</td>${cells(units, u => num('keep_' + u, `${tx('Zostaw w wiosce', 'Keep in village')}: ${UNIT_NAMES[u]}`))}</tr>
+			</table>
+			<table class="vis set">
+				<tr><td class="name l top">${tx('Obstawa', 'Support')}</td><td class="l">
+					<div>${radio('mode', 'packs', tx('Paczki', 'Packs'))} <span class="nw">${num('packs', tx('Ile paczek', 'Number of packs'))} ${tx('po', 'of')} ${num('packSize', tx('Jednostek w paczce', 'Units in a pack'))} ${tx('jednostek,', 'units,')}</span>
+						<span class="nw">${tx('zwiad', 'scouts')} ${num('spyPer', tx('Zwiad na paczkę', 'Scouts per pack'), 's')} ${tx('na paczkę', 'per pack')}</span> ${btn('max_packs', tx('Maks.', 'Max'))}</div>
+					<div>${radio('mode', 'units', tx('Jednostki', 'Units'))} <span class="nw">${num('deff', tx('Ile deffa', 'How much defense'))} ${tx('deffa,', 'defense,')}</span>
+						<span class="nw">${tx('zwiad', 'scouts')} ${num('spy', tx('Ile zwiadu', 'How many scouts'))}</span> ${btn('max_units', tx('Maks.', 'Max'))}</div></td></tr>
+				<tr><td class="name l top">${tx('Dotarcie', 'Arrival')}</td><td class="l">
+					<div>${radio('arr', 'any', tx('Dowolnie', 'Any time'))}</div>
+					<div>${radio('arr', 'window', '')}${when('after', tx('Od', 'From'))} &nbsp;${when('before', tx('do', 'to'))}</div></td></tr>
+			</table>
+			<div class="more">${link('more', '')}</div>
+			<div data-k="more" hidden>
+				<table class="vis set">
+					<tr><td class="name l">${tx('Które wioski', 'Which villages')}</td><td class="l"><select data-f="strategy" aria-label="${tx('Które wioski', 'Which villages')}">${[
+						['equal', tx('Najwięcej wojsk', 'Most troops')], ['near', tx('Najbliższe', 'Nearest')], ['far', tx('Najdalsze', 'Farthest')],
+						['fast', tx('Najszybsze', 'Fastest')], ['least', tx('Najmniej wojsk', 'Fewest troops')]].map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>
+						${tx('najwyżej', 'at most')} <span class="nw">${num('limit', tx('Najwyżej wiosek', 'At most villages'))} ${tx('wiosek', 'villages')}</span></td></tr>
+					<tr><td class="name l">${tx('Z jednej wioski', 'From one village')}</td><td class="l"><span class="nw">${tx('najmniej', 'at least')} ${num('minPacks', tx('Najmniej paczek z wioski', 'At least packs from a village'), 's')} ${tx('paczek,', 'packs,')}</span>
+						<span class="nw">${tx('najwyżej', 'at most')} ${num('maxPct', tx('Najwyżej procent wojsk z wioski', 'At most percent of troops from a village'), 's')} ${tx('% wojsk', '% of troops')}</span></td></tr>
+					<tr><td class="name l">${tx('Liczy się jako', 'Counts as')}</td><td class="l">${defUnits.map(u => `<span class="gap">${icon(u)} ${num('w_' + u, `${tx('Liczy się jako', 'Counts as')}: ${UNIT_NAMES[u]}`, 's')}</span> `).join('')}</td></tr>
+					<tr><td class="name l">${tx('Partie', 'Batches')}</td><td class="l"><label><input type="checkbox" data-f="split"> ${tx('każda prędkość wojsk osobno', 'separate batch for each troop speed')}</label></td></tr>
+				</table>
+				<div class="more">${link('defaults', tx('Przywróć domyślne', 'Restore defaults'))}</div>
+			</div>
+		</div>
+		<div class="bar planbar">${btn('plan', tx('Opracuj plan', 'Make plan'), 'main')}<span data-k="summary"></span></div>
+		<div data-k="msg" aria-live="polite"></div>
+		<div data-k="out"></div>`;
+	const $k = k => panel.querySelector(`[data-k="${k}"]`);
+	const F = {};
+	panel.querySelectorAll('[data-f]').forEach(i => { F[i.dataset.f] = i; });
+	const ON = {};
+	panel.querySelectorAll('[data-on]').forEach(i => { ON[i.dataset.on] = i; });
+	const getRadio = name => panel.querySelector(`input[name="${NS}_${name}"]:checked`)?.value;
+	const setRadio = (name, value) => { panel.querySelector(`input[name="${NS}_${name}"][value="${value}"]`).checked = true; };
+	const act = a => panel.querySelector(`[data-act="${a}"]`);
 
-	// Na wierzchu – liczby z rozkazu: paczki (liczba × wielkość + zwiad na paczkę) albo wprost jednostki
-	const modeWrap = field('inputMode', 'Podaj jako', 'select', DEFAULTS.inputMode, [['packs', 'Paczki'], ['units', 'Jednostki']]);
-	const packsWrap = field('packs', 'Liczba paczek', 'number', DEFAULTS.packs);
-	const sizeWrap = field('packSize', 'Paczka (jednostek)', 'number', DEFAULTS.packSize);
-	const spyPerWrap = field('spyPer', 'Zwiadu na paczkę', 'number', DEFAULTS.spyPer);
-	const deffWrap = field('deff', 'Jednostek deffa', 'number', DEFAULTS.deff);
-	const spyWrap = field('spy', 'Zwiadowcy', 'number', DEFAULTS.spy);
-	const maxBtn = el('button', 'Maks.', { type: 'button', class: 'btn', title: 'Wpisz tyle, ile mogą oddać wioski na stronie' });
-	const rowFor = key => { const r = el('div', null, { class: 'po-row' }); fields[key].replaceWith(r); r.append(fields[key]); return r; };
-	const packsRow = rowFor('packs'), deffRow = rowFor('deff');
-	modeWrap.style.gridColumn = '1 / -1'; // wybór w osobnym wierszu, pola pod nim
-	packsRow.append(maxBtn);
-
-	// Więcej ustawień
-	const gVil = section('Wioski');
-	field('limit', 'Maks. wiosek', 'number', DEFAULTS.limit, null, gVil, 'Najwięcej wiosek, które wyślą wsparcie.');
-	field('minPacks', 'Min. paczek z wioski', 'number', DEFAULTS.minPacks, null, gVil, 'Ogranicza liczbę wiosek: 30 paczek / 1 = najwyżej 30 wiosek. 0 = bez tego.');
-	field('maxPct', 'Maks. % wojsk z wioski', 'number', DEFAULTS.maxPct, null, gVil, '100 = może oddać wszystko ponad „Zostaw w wiosce”.');
-	field('strategy', 'Które wioski', 'select', DEFAULTS.strategy, [['equal', 'Najwięcej wojsk'], ['near', 'Najbliższe'], ['far', 'Najdalsze'], ['fast', 'Najszybsze'], ['least', 'Najmniej wojsk']], gVil,
-		'Które wysłać, gdy wiosek jest za dużo. Gdy jest mało, wysyłają wszystkie.');
-	const gTime = section('Czas dotarcia', 'Opcjonalnie. Puste pola = bez ograniczeń. Czas serwera.');
-	field('after', 'Najwcześniej', 'datetime-local', '', null, gTime);
-	field('before', 'Najpóźniej', 'datetime-local', '', null, gTime);
-
-	settingsBox.append(el('div', 'Jednostki', { class: 'po-sec' }));
-	const ut = el('table', null, { class: 'vis' });
-	const utWrap = el('div', null, { class: 'po-scroll' });
-	utWrap.append(ut);
-	settingsBox.append(utWrap);
-	settingsBox.append(el('p', 'Liczy się jako: ile deffa daje jedna sztuka (CK = 4). Zostaw w wiosce: tyle sztuk nie wyjdzie z żadnej wioski.', { class: 'po-hint' }));
-	const uh = el('tr');
-	['Jednostka', 'Wysyłaj', 'Liczy się jako', 'Zostaw w wiosce'].forEach(t => uh.append(el('th', t)));
-	ut.append(uh);
-	const uf = {};
-	for (const u of model.units) {
-		const tr = el('tr');
-		tr.append(el('td', LABEL[u]));
-		const en = el('input', null, { type: 'checkbox', 'aria-label': `${LABEL[u]} – wysyłaj` }); en.checked = true;
-		const wt = el('input', null, { type: 'number', min: '0', max: '100', step: '1', 'aria-label': `${LABEL[u]} – liczy się jako` }); wt.value = WEIGHT[u];
-		const re = el('input', null, { type: 'number', min: '0', step: '1', 'aria-label': `${LABEL[u]} – zostaw w wiosce` }); re.value = 0;
-		const cells = [en, wt, re].map(i => { const td = el('td'); td.append(i); return td; });
-		if (u === 'spy') { cells[1].replaceChildren(el('span', '—')); } // zwiad nie liczy się do deffa
-		tr.append(...cells);
-		ut.append(tr);
-		uf[u] = { en, wt, re };
-	}
-
-	settingsBox.append(el('div', 'Wysyłanie', { class: 'po-sec' }));
-	const checks = el('div', null, { class: 'po-note' });
-	const check = (label, on, hint) => {
-		const box = el('input', null, { type: 'checkbox' }); box.checked = on;
-		const l = el('label'); l.append(box, document.createTextNode(' ' + label));
-		const wrap = el('div', null, { class: 'po-check' });
-		wrap.append(l);
-		if (hint) { wrap.append(el('div', hint, { class: 'po-hint' })); }
-		checks.append(wrap);
-		return box;
-	};
-	const split = check('Osobne partie według prędkości', true, 'Piki + łuki, miecze, CK i zwiad idą osobno, każda partia w swoim tempie. Wyłączone: jeden rozkaz w tempie najwolniejszej jednostki.');
-	settingsBox.append(checks);
-	settingsBox.append(el('div', 'Strona', { class: 'po-sec' }));
-	settingsBox.append(el('p', 'Plan obejmuje tylko wioski widoczne na tej stronie. Ustaw 1000 wiosek na stronę; przy większej liczbie wybierz w grze grupę.', { class: 'po-hint' }));
-	const sizeRow = el('div', null, { class: 'po-actions' });
-	settingsBox.append(sizeRow);
-
-	const actions = el('div', null, { class: 'po-actions' });
-	const askBox = el('div', null, { class: 'po-box', hidden: '' });
-	const status = el('p', 'Ustaw parametry i opracuj plan.', { class: 'po-note', 'aria-live': 'polite' });
-	const output = el('div');
-	panel.append(actions, askBox, status, output);
-
-	const msg = (text, bad) => { status.textContent = text; status.className = bad ? 'po-note po-warn' : 'po-note po-ok'; };
-	const button = (parent, label, fn, cls) => {
-		const b = el('button', label, { type: 'button', class: 'btn' + (cls ? ' ' + cls : '') });
-		b.addEventListener('click', () => { try { fn(); } catch (e) { msg(e.message || String(e), true); } });
-		parent.append(b);
-		return b;
-	};
-	// Pytanie w panelu zamiast okna confirm() (w aplikacji na Androida okna JS bywają blokowane)
-	function ask(text, choices) {
-		askBox.replaceChildren(el('p', text, { class: 'po-warn' }));
-		const row = el('div', null, { class: 'po-actions' });
-		for (const [label, fn] of choices) {
-			button(row, label, () => { askBox.hidden = true; askBox.replaceChildren(); if (fn) { fn(); } });
-		}
-		askBox.append(row);
-		askBox.hidden = false;
+	const msg = (html, bad) => { $k('msg').innerHTML = html ? `<div class="bar"><span class="${bad ? 'warn' : ''}"><b>${html}</b></span></div>` : ''; showStep(true); };
+	const showStep = on => { if ($k('step')) { $k('step').hidden = !on; } };   // przy pytaniu podpowiedź „co teraz” się chowa
+	const fail = e => { msg(esc(e.message || String(e)), true); if (e.field) { showMoreFor(e.field); e.field.focus(); } };
+	const attempt = fn => { try { fn(); } catch (e) { fail(e); } };
+	// Pytanie w oknie zamiast confirm() (w aplikacji na telefon okna przeglądarki bywają blokowane)
+	let answers = [];
+	function ask(html, choices) {
+		answers = choices.map(c => c[1]);
+		showStep(false);
+		$k('msg').innerHTML = `<div class="bar"><span><b>${html}</b></span></div><div class="bar">${choices.map((c, i) => btn('answer_' + i, c[0])).join('')}</div>`;
 	}
 
-	// ---------- Ustawienia: zapis/odczyt ----------
-	const FIELD_KEYS = ['inputMode', 'packs', 'packSize', 'spyPer', 'deff', 'spy', 'limit', 'minPacks', 'maxPct', 'strategy'];
+	// ---------- Pola: odczyt i zapis ----------
+	const TEXT_KEYS = ['packs', 'packSize', 'spyPer', 'deff', 'spy', 'limit', 'minPacks', 'maxPct'];
+	const pad = n => String(n).padStart(2, '0');
+	function setTime(k, ms) {
+		const d = ms == null ? null : new Date(ms);
+		F[k + 'D'].value = d ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` : '';
+		F[k + 'H'].value = d ? pad(d.getHours()) : '';
+		F[k + 'M'].value = d ? pad(d.getMinutes()) : '';
+	}
+	function setDefaults() {
+		for (const k of TEXT_KEYS) { F[k].value = DEFAULTS[k]; }
+		F.strategy.value = DEFAULTS.strategy; F.split.checked = DEFAULTS.split;
+		setRadio('mode', DEFAULTS.inputMode); setRadio('arr', 'any'); setTime('after', null); setTime('before', null);
+		for (const u of units) { ON[u].checked = DEFAULT_ON[u]; F['keep_' + u].value = '0'; if (u !== 'spy') { F['w_' + u].value = String(WEIGHT[u]); } }
+	}
 	function savePrefs() {
 		const saved = {
 			v: 6,
-			fields: Object.fromEntries(FIELD_KEYS.map(k => [k, fields[k].value])),
-			split: split.checked,
-			units: Object.fromEntries(model.units.map(u => [u, { enabled: uf[u].en.checked, weight: uf[u].wt.value, reserve: uf[u].re.value }]))
+			fields: { ...Object.fromEntries(TEXT_KEYS.map(k => [k, F[k].value])), inputMode: getRadio('mode'), strategy: F.strategy.value },
+			split: F.split.checked,
+			units: { ...(readJson(prefKey)?.units || {}), ...Object.fromEntries(units.map(u => [u, { enabled: ON[u].checked, weight: u === 'spy' ? 0 : F['w_' + u].value, reserve: F['keep_' + u].value }])) }
 		};
-		try { localStorage.setItem(prefKey, JSON.stringify(saved)); return true; } catch (_) { return false; }
+		try { localStorage.setItem(prefKey, JSON.stringify(saved)); } catch (_) { /* pełna pamięć: ustawienia zostają na tej stronie */ }
 	}
-	(function loadPrefs() {
+	function loadPrefs() {
 		const s = readJson(prefKey);
-		if (!s) { return; }
+		if (!s || typeof s !== 'object') { return; }
 		const f = { ...(s.fields || {}) };
 		if ((s.v || 0) < 6) {
-			// Starsze wersje: deff łącznie albo paczki o innej wielkości → paczki po 100, zwiad 2 na paczkę
+			// Najstarsze wersje: deff łącznie albo paczki o innej wielkości → paczki po 100, zwiad 2 na paczkę
 			const size = Number(f.packSize) > 0 ? Number(f.packSize) : 100;
 			const deff = f.mode === 'packs' && s.v !== 2 ? Number(f.packs) * size : Number(f.deff);
 			f.packSize = String(size);
@@ -639,86 +714,123 @@
 			if (Number(f.minSend) >= 0 && f.minSend !== '' && f.minSend != null) { f.minPacks = String(Math.round(Number(f.minSend) / size)); }
 			delete f.spy; delete f.deff;
 		}
-		for (const k of FIELD_KEYS) { if (f[k] != null && f[k] !== '' && [...(fields[k].options || [{ value: f[k] }])].some(o => o.value === String(f[k]))) { fields[k].value = String(f[k]); } }
-		if (typeof s.split === 'boolean') { split.checked = s.split; }
-		for (const u of model.units) {
+		const good = v => /^\d{1,9}$/.test(String(v ?? ''));
+		for (const k of TEXT_KEYS) { if (good(f[k])) { F[k].value = String(f[k]); } }
+		if ([...F.strategy.options].some(x => x.value === f.strategy)) { F.strategy.value = f.strategy; }
+		if (f.inputMode === 'units') { setRadio('mode', 'units'); }
+		if (typeof s.split === 'boolean') { F.split.checked = s.split; }
+		for (const u of units) {
 			const v = s.units?.[u];
 			if (!v) { continue; }
-			uf[u].en.checked = !!v.enabled;
-			if (u !== 'spy' && v.weight != null) { uf[u].wt.value = v.weight; }
-			uf[u].re.value = v.reserve;
-		}
-	})();
-
-	function updateModeInfo() {
-		const packs = fields.inputMode.value !== 'units';
-		packsWrap.hidden = sizeWrap.hidden = spyPerWrap.hidden = !packs;
-		deffWrap.hidden = spyWrap.hidden = packs;
-		const host = packs ? packsRow : deffRow;
-		if (maxBtn.parentElement !== host) { host.append(maxBtn); } // nie przestawiać w trakcie dotknięcia
-		const ck = uf.heavy ? uf.heavy.wt.value : 4;
-		if (packs) {
-			const n = Number(fields.packs.value) || 0, size = Number(fields.packSize.value) || 0, spy = Number(fields.spyPer.value) || 0;
-			modeInfo.textContent = `${fmt(n)} paczek × ${fmt(size)} = ${fmt(n * size)} jednostek deffa (CK liczy się jako ${ck})` +
-				(spy ? ` + ${fmt(n * spy)} zwiadu` : '') + '. Skład z wojsk dostępnych w wioskach.';
-		} else {
-			const d = Number(fields.deff.value) || 0, spy = Number(fields.spy.value) || 0;
-			modeInfo.textContent = `${fmt(d)} jednostek deffa (CK liczy się jako ${ck})` + (spy ? ` + ${fmt(spy)} zwiadu` : '') + '. Skład z wojsk dostępnych w wioskach.';
+			ON[u].checked = !!v.enabled;
+			if (u !== 'spy' && good(v.weight)) { F['w_' + u].value = String(v.weight); }
+			if (good(v.reserve)) { F['keep_' + u].value = String(v.reserve); }
 		}
 	}
-	updateModeInfo();
-
-	panel.addEventListener('input', e => { if (e.target.matches('input')) { updateModeInfo(); } });
-	panel.addEventListener('change', e => {
-		if (!settingsBox.contains(e.target) && !mainBox.contains(e.target)) { return; }
-		updateModeInfo();
-		if (!savePrefs()) { msg('Nie udało się zapisać ustawień w przeglądarce.', true); }
-	});
-
-	function integer(input, name, max) {
-		const raw = String(input.value).trim(), v = Number(raw);
-		if (!raw || !Number.isSafeInteger(v) || v < 0 || v > (max || 1e9)) { throw Error('Nieprawidłowa wartość: ' + name); }
+	// Zapisany plan przywraca ustawienia, z którymi powstał, żeby okno mówiło prawdę o tym planie
+	function applyPlanOptions(o) {
+		setRadio('mode', o.inputMode === 'units' ? 'units' : 'packs');
+		if (o.inputMode === 'units') { F.deff.value = String(o.deff); F.spy.value = String(o.spy); } else {
+			for (const k of ['packs', 'spyPer']) { if (isCount(o[k])) { F[k].value = String(o[k]); } }
+		}
+		for (const k of ['packSize', 'limit', 'minPacks', 'maxPct']) { if (isCount(o[k])) { F[k].value = String(o[k]); } }
+		if (STRATEGY[o.strategy]) { F.strategy.value = o.strategy; }
+		F.split.checked = !!o.split;
+		setRadio('arr', o.after != null || o.before != null ? 'window' : 'any');
+		setTime('after', o.after); setTime('before', o.before);
+		for (const u of units) {
+			ON[u].checked = !!o.enabled[u];
+			if (isCount(o.reserve[u])) { F['keep_' + u].value = String(o.reserve[u]); }
+			if (u !== 'spy' && isCount(o.weights[u])) { F['w_' + u].value = String(o.weights[u]); }
+		}
+	}
+	const fieldError = (field, text) => Object.assign(Error(text), { field });
+	function integer(k, max) {
+		const raw = F[k].value.replace(/[\s.\u00a0]/g, ''), v = Number(raw || NaN);
+		if (!/^\d+$/.test(raw) || v > max) {
+			throw fieldError(F[k], `${F[k].getAttribute('aria-label')}: ${tx(`wpisz liczbę od 0 do ${fmt(max)}.`, `enter a number from 0 to ${fmt(max)}.`)}`);
+		}
 		return v;
 	}
+	// Data i godzina z trzech pól (czas serwera); wszystkie puste → null
+	function readWhen(k, name) {
+		const d = F[k + 'D'].value, h = F[k + 'H'].value.trim(), m = F[k + 'M'].value.trim();
+		if (!d && !h && !m) { return null; }
+		const p = d.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+		if (!p) { throw fieldError(F[k + 'D'], tx(`Dotarcie „${name}”: wybierz datę.`, `Arrival “${name}”: choose a date.`)); }
+		if (!/^\d{1,2}$/.test(h) || +h > 23 || !/^\d{0,2}$/.test(m) || +m > 59) { throw fieldError(F[k + 'H'], tx(`Dotarcie „${name}”: wpisz godzinę od 0:00 do 23:59.`, `Arrival “${name}”: enter a time from 0:00 to 23:59.`)); }
+		return new Date(+p[1], +p[2] - 1, +p[3], +h, +m).getTime();
+	}
 	function readOptions() {
-		const t = serverNow();
-		if (t == null) { throw Error('Nie odczytałem czasu serwera.'); }
-		const after = fields.after.value ? new Date(fields.after.value).getTime() : null;
-		const before = fields.before.value ? new Date(fields.before.value).getTime() : null;
-		if ((before != null && (!Number.isFinite(before) || before < t)) || (after != null && !Number.isFinite(after)) || (before != null && after != null && after > before)) {
-			throw Error('Nieprawidłowy zakres dotarcia.');
+		const now = serverNow();
+		if (now == null) { throw Error(tx('Nie widzę na stronie czasu serwera.', 'The server time is not visible on this page.')); }
+		const packs = getRadio('mode') !== 'units';
+		const o = { now, after: null, before: null, inputMode: packs ? 'packs' : 'units', packs: 0, spyPer: 0, weights: { ...WEIGHT }, reserve: zeros(), enabled: {} };
+		if (getRadio('arr') === 'window') {
+			o.after = readWhen('after', tx('Od', 'From')); o.before = readWhen('before', tx('do', 'to'));
+			if (o.after == null && o.before == null) { throw fieldError(F.beforeH, tx('Wpisz, od kiedy lub do kiedy wojska mają dotrzeć, albo zaznacz „Dowolnie”.', 'Enter when the troops should arrive, or choose “Any time”.')); }
+			if (o.before != null && o.after != null && o.after > o.before) { throw fieldError(F.afterH, tx('Dotarcie „Od” jest później niż „do”.', 'Arrival “From” is later than “to”.')); }
 		}
-		const o = {
-			now: t, after, before,
-			inputMode: fields.inputMode.value === 'units' ? 'units' : 'packs',
-			packs: integer(fields.packs, 'liczba paczek', 100000),
-			packSize: integer(fields.packSize, 'paczka (jednostek)', 100000),
-			spyPer: integer(fields.spyPer, 'zwiadu na paczkę', 10000),
-			limit: integer(fields.limit, 'maks. wiosek', 1000),
-			minPacks: integer(fields.minPacks, 'min. paczek z wioski', 100000),
-			maxPct: integer(fields.maxPct, 'maks. % wojsk', 100),
-			strategy: fields.strategy.value,
-			split: split.checked,
-			weights: { ...WEIGHT }, reserve: zeros(), enabled: {}
-		};
-		for (const u of model.units) {
-			o.enabled[u] = uf[u].en.checked;
-			if (u !== 'spy') { o.weights[u] = integer(uf[u].wt, LABEL[u] + ' – liczy się jako', 100); }
-			o.reserve[u] = integer(uf[u].re, LABEL[u] + ' – zostaw w wiosce');
+		for (const u of units) {
+			o.enabled[u] = ON[u].checked;
+			o.reserve[u] = integer('keep_' + u, 1e6);
 		}
-		if (!o.limit) { throw Error('Maks. wiosek musi być większe od 0.'); }
-		if (!o.maxPct) { throw Error('Maks. % wojsk musi być większe od 0.'); }
-		if (!o.packSize) { throw Error('Paczka musi mieć więcej niż 0 jednostek.'); }
-		if (o.inputMode === 'units') {
-			o.deff = integer(fields.deff, 'jednostek deffa');
-			o.spy = integer(fields.spy, 'zwiadowcy');
+		if (packs) {
+			o.packs = integer('packs', 1e5); o.packSize = integer('packSize', 1e5); o.spyPer = integer('spyPer', 1e4);
+			if (!o.packSize) { throw fieldError(F.packSize, tx('Paczka musi mieć choć 1 jednostkę.', 'A pack needs at least 1 unit.')); }
+			o.deff = o.packs * o.packSize; o.spy = o.packs * o.spyPer;
 		} else {
-			o.deff = o.packs * o.packSize;
-			o.spy = o.packs * o.spyPer;
+			o.packSize = Number(F.packSize.value) > 0 && isCount(Number(F.packSize.value)) ? Number(F.packSize.value) : 100;
+			o.deff = integer('deff', 1e8); o.spy = integer('spy', 1e7);
 		}
+		if (!o.enabled.spy) { o.spy = 0; }
+		if (!defUnits.some(u => o.enabled[u])) { o.deff = 0; }
+		o.limit = integer('limit', 1000); o.minPacks = integer('minPacks', 1e5); o.maxPct = integer('maxPct', 100);
+		for (const u of defUnits) { o.weights[u] = integer('w_' + u, 100); }
+		o.strategy = F.strategy.value; o.split = F.split.checked;
 		o.minSend = o.minPacks * o.packSize;
-		if (!o.deff && !o.spy) { throw Error(o.inputMode === 'units' ? 'Podaj liczbę jednostek deffa.' : 'Podaj liczbę paczek.'); }
 		return o;
+	}
+	function checkOptions(o) {
+		if (!units.some(u => o.enabled[u])) { throw Error(tx('Zaznacz choć jedną jednostkę.', 'Select at least one unit.')); }
+		if (!o.deff && !o.spy) { throw fieldError(o.inputMode === 'units' ? F.deff : F.packs, o.inputMode === 'units' ? tx('Wpisz, ile deffa wysłać.', 'Enter how much defense to send.') : tx('Wpisz, ile paczek wysłać.', 'Enter how many packs to send.')); }
+		if (!o.limit) { throw fieldError(F.limit, tx('Liczba wiosek musi być większa od 0.', 'The number of villages must be greater than 0.')); }
+		if (!o.maxPct) { throw fieldError(F.maxPct, tx('Procent wojsk musi być większy od 0.', 'The percent of troops must be greater than 0.')); }
+		if (o.before != null && o.before < o.now) { throw fieldError(F.beforeH, tx('Czas dotarcia „do” już minął.', 'The arrival time “to” has already passed.')); }
+		if ((o.before != null || o.after != null) && !model.fits) { throw Error(tx('Czasy w tabeli gry są dla innego celu. Wybierz cel jeszcze raz i odśwież stronę.', 'The times in the game table are for another target. Choose the target again and refresh the page.')); }
+	}
+	// Po tym poznajemy, że ustawienia zmieniły się od czasu planu
+	const optionsKey = o => JSON.stringify([o.deff, o.spy, o.packSize, o.limit, o.minPacks, o.maxPct, o.strategy, !!o.split, o.after ?? null, o.before ?? null,
+		units.map(u => [!!o.enabled[u], o.reserve[u] || 0, u === 'spy' ? 0 : o.weights[u]])]);
+
+	// ---------- Ile można wysłać i czego brakuje ----------
+	// want: przy podanym zamówieniu „najmniej paczek z wioski” ogranicza też liczbę wiosek, tak jak w planie
+	function capacity(o, want) {
+		const list = model.rows.map(r => {
+			const cap = capsOf(r, o), ts = DEF.filter(u => cap[u] > 0 && o.weights[u] > 0).map(u => r.times[u] ?? Infinity);
+			return { id: r.id, dist: r.dist, capacity: deffOf(cap, o.weights), slowest: Math.max(0, ...ts) };
+		}).filter(v => v.capacity > 0 && v.capacity >= o.minSend).sort((a, b) => STRATEGY[o.strategy](a, b) || a.dist - b.dist);
+		const k = want && o.minSend ? Math.min(o.limit, Math.max(1, Math.floor(want / o.minSend))) : o.limit;
+		return list.slice(0, k).reduce((a, v) => a + v.capacity, 0);
+	}
+	const spyCapacity = o => model.rows.reduce((a, r) => a + capsOf(r, o).spy, 0);
+	let full = 'yes';
+	// Co konkretnie ogranicza wysyłkę – pierwsza rzecz, której zmiana da więcej wojsk
+	function reason(o, spyOnly, want) {
+		const cap = spyOnly ? spyCapacity : x => capacity(x, want), base = cap(o);
+		const tests = [
+			[{ after: null, before: null }, base ? tx('Pozostałe wioski nie dotrą w podanym czasie.', 'The other villages cannot arrive in the chosen time.') : tx('Żadna wioska nie dotrze w podanym czasie.', 'No village can arrive in the chosen time.')],
+			[{ reserve: zeros() }, tx('Więcej wojsk zatrzymuje „Zostaw w wiosce”.', '“Keep in village” holds back more troops.')],
+			[{ maxPct: 100 }, tx('Więcej wojsk zatrzymuje procent wojsk z wioski („Więcej ustawień”).', 'The percent of troops from a village holds back more troops (“More settings”).')],
+			[{ limit: 1e6 }, tx('Więcej wiosek nie pozwala wysłać limit w „Więcej ustawień”.', 'The limit in “More settings” does not let more villages send.')],
+			[{ minSend: 0 }, tx('Więcej wiosek nie wyśle przez „najmniej paczek z jednej wioski”. Zmniejsz tę liczbę w „Więcej ustawień”.', 'More villages cannot send because of “at least packs from one village”. Lower this number in “More settings”.')],
+			[{ enabled: Object.fromEntries(units.map(u => [u, true])) }, tx('Więcej wojsk jest w jednostkach, które nie są zaznaczone.', 'There are more troops in units that are not selected.')]
+		];
+		if (full !== 'yes') { return tx('Na tej stronie nie widać wszystkich wiosek.', 'Not all villages are shown on this page.'); }
+		for (const [change, text] of tests) { if (cap({ ...o, ...change }) > base) { return text; } }
+		// kilka ograniczeń naraz: dopiero wszystkie razem trzymają wojska
+		if (cap(tests.reduce((a, t) => ({ ...a, ...t[0] }), o)) > base) { return tx('Więcej wojsk zatrzymują ustawienia.', 'The settings hold back more troops.'); }
+		return base ? tx('To wszystko, co jest w tych wioskach.', 'That is all there is in these villages.') : tx('W tych wioskach nie ma takich wojsk.', 'There are no such troops in these villages.');
 	}
 
 	// ---------- Formularz gry ----------
@@ -726,444 +838,559 @@
 	const selector = id => rowOf(id)?.querySelector('.troop-request-selector');
 	const inputOf = (id, u) => rowOf(id)?.querySelector('input.call-unit-box-' + u);
 	const allBox = () => model.table.querySelector('#place_call_select_all');
-
-	// Zgodność formularza z partią: każde aktywne pole = plan (0 dla reszty).
+	const boxes = () => [...model.form.querySelectorAll('input.call-unit-box')];
+	const boxId = i => i.closest('tr.call-village')?.id.replace('call_village_', '');
+	const boxUnit = i => i.closest('td[data-unit]')?.dataset.unit;
+	const formNumbers = () => boxes().map(i => (i.disabled ? '' : i.value)).join();
+	const setBox = (input, n) => {
+		if (Number(input.value) === n && String(input.value).trim() !== '') { return; }
+		input.value = String(n);
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		input.dispatchEvent(new Event('change', { bubbles: true }));
+	};
+	function clearForm() {
+		const all = allBox();
+		if (all?.checked) { all.click(); }
+		model.table.querySelectorAll('tr.call-village .troop-request-selector').forEach(x => { if (x.checked && !x.disabled) { x.click(); } });
+		boxes().forEach(i => { if (!i.disabled && Number(i.value)) { setBox(i, 0); } });
+	}
+	// W ilu polach formularz różni się od partii (pola spoza partii mają mieć 0)
 	function formDiff(batch) {
 		const want = new Map(batchRows(batch).map(r => [r.id, r.send]));
-		const diffs = [];
-		for (const input of model.form.querySelectorAll('input.call-unit-box')) {
-			if (input.disabled) { continue; }
-			const id = input.closest('tr.call-village')?.id.replace('call_village_', '');
-			const u = input.closest('td[data-unit]')?.dataset.unit;
-			const expected = want.get(id)?.[u] || 0;
-			if ((Number(input.value) || 0) !== expected) { diffs.push({ id, u, expected, value: input.value }); }
+		let diffs = 0;
+		for (const input of boxes()) {
+			if (!input.disabled && (Number(input.value) || 0) !== (want.get(boxId(input))?.[boxUnit(input)] || 0)) { diffs++; }
 		}
 		for (const [id, send] of want) {
-			for (const u of UNITS) {
-				if (send[u] > 0 && (!inputOf(id, u) || inputOf(id, u).disabled)) { diffs.push({ id, u, expected: send[u], value: 'nieaktywne' }); }
-			}
+			for (const u of UNITS) { if (send[u] > 0 && (!inputOf(id, u) || inputOf(id, u).disabled)) { diffs++; } }
 		}
 		return diffs;
 	}
+	const late = (r, times, o, now) => UNITS.some(u => r.send[u] > 0 && ((o.before != null && now + times[u] > o.before) || (o.after != null && now + times[u] < o.after)));
+	const TOO_LATE = () => tx('Nie wszystkie wioski z tej partii dotrą w podanym czasie. Opracuj plan ponownie.', 'Not all villages of this batch would arrive in the chosen time. Make the plan again.');
 
-	// confirmPrev: jednocześnie potwierdź poprzednią partię (tylko gdy wpis się uda)
-	function fillBatch(index, confirmPrev) {
-		checkRevision();
-		const batch = state.plan.batches[index];
+	function fillBatch(index) {
+		if (!sameStored()) { throw Error(OTHER_TAB); }
 		const fresh = readTable();
-		if (fresh.target.join('|') !== state.target) { throw Error('Cel w formularzu jest inny niż w planie. Wybierz ten sam cel albo opracuj nowy plan.'); }
+		if (fresh.key !== state.target) { throw Error(tx('W formularzu jest inny cel niż w planie.', 'The form has a different target than the plan.')); }
 		model = fresh;
-		const t = serverNow();
-		const o = state.opts;
+		const now = serverNow(), o = state.opts;
 		const live = new Map(fresh.rows.map(r => [r.id, r]));
-		const rows = batchRows(batch);
+		const rows = batchRows(state.plan.batches[index]);
 
-		// Sprawdzenie przed dotknięciem formularza (bez zmian na stronie, jeśli coś się nie zgadza)
-		const missing = rows.filter(r => !live.has(r.id));
-		if (missing.length) { throw Error(`Na stronie brakuje ${vil(missing.length)} z planu (inna grupa/strona?). Pierwsza: ${missing[0].id}.`); }
+		// Najpierw sprawdzenie, dopiero potem zmiany w formularzu
+		const gone = rows.filter(r => !live.has(r.id)).length;
+		if (gone) { throw Error(tx(`Na stronie nie widać ${gone === 1 ? '1 wioski' : fmt(gone) + ' wiosek'} z tej partii. Wybierz tę samą grupę co przy planowaniu albo opracuj plan ponownie.`, `${vil(gone)} of this batch ${gone === 1 ? 'is' : 'are'} not shown on this page. Choose the same group as when planning, or make the plan again.`)); }
 		for (const r of rows) {
 			const v = live.get(r.id);
 			for (const u of UNITS) {
-				const n = r.send[u];
-				if (!n) { continue; }
-				if (n > Math.max(0, v.counts[u] - (o.reserve[u] || 0))) { throw Error(`Za mało wojsk: ${v.name} – ${LABEL[u]} (plan ${n}, jest ${v.counts[u]}). Opracuj plan ponownie (brakującą resztę).`); }
-				const tm = v.times[u];
-				if ((o.before != null || o.after != null) && tm == null) { throw Error('Brak czasu dotarcia: ' + v.name); }
-				if ((o.before != null && t + tm > o.before) || (o.after != null && t + tm < o.after)) { throw Error('Okno dotarcia już się nie zgadza. Opracuj plan ponownie.'); }
+				if (r.send[u] > Math.max(0, v.counts[u] - (r.send[u] ? o.reserve[u] || 0 : 0)) && r.send[u]) {
+					throw Error(tx(`${v.name}: za mało wojsk (${UNIT_NAMES[u]}: w planie ${fmt(r.send[u])}, w wiosce ${fmt(v.counts[u])}). Opracuj plan ponownie.`, `${v.name}: not enough troops (${UNIT_NAMES[u]}: ${fmt(r.send[u])} planned, ${fmt(v.counts[u])} in the village). Make the plan again.`));
+				}
+				if (r.send[u] && (o.before != null || o.after != null) && (now == null || v.times[u] == null)) { throw Error(tx('Nie widzę czasu przejazdu wojsk.', 'The travel time of the troops is not visible.')); }
 			}
+			if (late(r, v.times, o, now)) { throw Error(TOO_LATE()); }
+		}
+
+		// Zaznacza w grze kolumny jednostek i tylko wioski z tej partii – nigdy przycisku wysyłania
+		for (const u of UNITS) {
+			const col = model.form.querySelector('#checkbox_' + u);
+			if (col && !col.checked && !col.disabled && rows.some(r => r.send[u])) { col.click(); }
 		}
 		const all = allBox();
-		let tickedAll = false;
-		if (rows.some(r => !selector(r.id)?.checked)) {
-			// Zaznacza natywne pole „Wybierz wszystkie” (wybór wiosek) – nigdy przycisku wysyłania.
-			if (all && !all.disabled && !all.checked) {
-				all.click();
-				tickedAll = true;
-			}
+		if (all?.checked) { all.click(); }
+		const want = new Map(rows.map(r => [r.id, r.send])), chosen = new Set(want.keys());
+		for (const v of fresh.rows) {
+			const box = selector(v.id);
+			if (!box || box.disabled) { continue; }
+			if (box.checked !== chosen.has(v.id)) { box.click(); }
+			// po „Wstecz” wioska bywa zaznaczona, a jej pola zablokowane
+			else if (box.checked && UNITS.some(u => want.get(v.id)[u] && inputOf(v.id, u)?.disabled)) { box.click(); box.click(); }
 		}
-		// Gdyby dalej coś się nie zgadzało, cofnij własne zaznaczenie – inaczej w formularzu zostałyby
-		// maksima wpisane przez grę (także LK, rycerz), zanim strażnik zacznie pilnować partii.
-		const fail = text => {
-			if (tickedAll && all.checked) { all.click(); }
-			throw Error(text);
-		};
-		if (rows.some(r => !selector(r.id)?.checked)) {
-			fail('Nie udało się zaznaczyć wiosek. Zaznacz w grze „Wybierz wszystkie” w nagłówku tabeli i kliknij ponownie.');
-		}
-		const updates = [];
-		const want = new Map(rows.map(r => [r.id, r.send]));
+		const stop = text => { clearForm(); throw Error(text); };
+		if (rows.some(r => !selector(r.id)?.checked)) { stop(tx('Nie udało się zaznaczyć wiosek. Odśwież stronę i spróbuj jeszcze raz.', 'The villages could not be selected. Refresh the page and try again.')); }
 		for (const r of rows) {
 			for (const u of UNITS) {
 				if (!r.send[u]) { continue; }
 				const input = inputOf(r.id, u);
-				if (!input || input.disabled || input.readOnly) {
-					fail(`Pole ${LABEL[u]} jest nieaktywne (${live.get(r.id).name}). Zaznacz kolumnę „${LABEL[u]}” w nagłówku tabeli gry.`);
-				}
-				if (r.send[u] > Number(input.max || Infinity)) { fail(`Za mało wojsk: ${live.get(r.id).name} – ${LABEL[u]}.`); }
-				updates.push([input, r.send[u]]);
+				if (!input || input.disabled || input.readOnly) { stop(tx(`Pole ${UNIT_NAMES[u]} jest zablokowane. Zaznacz tę jednostkę w nagłówku tabeli gry i spróbuj jeszcze raz.`, `The field ${UNIT_NAMES[u]} is locked. Tick this unit in the header of the game table and try again.`)); }
 			}
 		}
-		// Pozostałe aktywne pola (także topory, LK, tarany, rycerz, szlachta) – na zero
-		for (const input of model.form.querySelectorAll('input.call-unit-box')) {
-			if (input.disabled || !(Number(input.value) || String(input.value).trim())) { continue; }
-			const id = input.closest('tr.call-village')?.id.replace('call_village_', '');
-			const u = input.closest('td[data-unit]')?.dataset.unit;
-			if (!(want.get(id)?.[u] > 0)) {
-				if (input.readOnly) { fail('Nie można wyzerować pola tylko do odczytu.'); }
-				updates.push([input, 0]);
-			}
-		}
-		// Zapis „partia wpisana” przed zmianą formularza; migawka stanów do późniejszej kontroli wysłania
 		const snap = {};
 		rows.forEach(r => { snap[r.id] = UNITS.map(u => live.get(r.id).counts[u]); });
-		const done = confirmPrev && state.pending ? [...state.done, state.pending.batch] : state.done;
-		try { saveState({ ...state, done, pending: { batch: index, at: Date.now(), snap } }); } catch (e) { fail(e.message); }
-		for (const [input, n] of updates) {
-			if (Number(input.value) === n && String(input.value).trim() !== '') { continue; }
-			input.value = String(n);
-			input.dispatchEvent(new Event('input', { bubbles: true }));
-			input.dispatchEvent(new Event('change', { bubbles: true }));
-		}
+		try { saveState({ ...state, pending: { batch: index, at: Date.now(), snap, group: readGroup().name, submitted: 0 } }); } catch (e) { stop(e.message); }
+		// Wszystkie pozostałe aktywne pola (też topory, LK, rycerz, szlachta) na zero
+		for (const input of boxes()) { if (!input.disabled) { setBox(input, want.get(boxId(input))?.[boxUnit(input)] || 0); } }
 		filledHere = true;
-		guardOff = false;
-		const diff = formDiff(batch);
+		guardOff = '';
+		submitted = false;
+		msg('');
+		const changed = () => { if (filledHere && state?.pending && formDiff(state.plan.batches[state.pending.batch])) { msg(esc(tx('Gra zmieniła liczby w formularzu. Nie wysyłaj, kliknij „Następny krok”.', 'The game changed the numbers in the form. Do not send, click “Next step”.')), true); return true; } return false; };
 		render();
-		if (diff.length) { throw Error(`Gra zmieniła ${diff.length} pól formularza. NIE WYSYŁAJ – kliknij „Wpisz ponownie”.`); }
-		const sum = batchSum(batch);
-		msg(`Wpisano partię ${index + 1} (${batchName(batch)}): ${vil(rows.length)}, ${UNITS.filter(u => sum[u]).map(u => `${LABEL[u]} ${fmt(sum[u])}`).join(', ')}. Sprawdź i wyślij przyciskiem gry „Wysyłanie wsparcia”.`);
-		// Przewinięcie do formularza gry (tam jest „Wysyłanie wsparcia”) – tylko przewinięcie strony,
-		// bez ustawiania fokusu na przycisku i bez klikania.
-		try { model.form.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) { /* stare przeglądarki */ }
-		// Kontrola po chwili: gdyby gra asynchronicznie nadpisała pola
-		setTimeout(() => { if (filledHere && askBox.hidden && state?.pending && formDiff(batch).length) { msg('Gra zmieniła formularz po wpisaniu. NIE WYSYŁAJ – kliknij „Wpisz ponownie”.', true); } }, 400);
+		if (!changed()) {
+			setTimeout(changed, 400);   // gdyby gra poprawiła pola chwilę później
+			showSendButton();
+		}
+	}
+	// Tylko przewija stronę do przycisku wysyłania
+	const showSendButton = () => { try { document.querySelector('#place_call_form_submit').scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) { /* stara przeglądarka */ } };
+
+	const ALREADY = () => tx('Ta partia została już wysłana z tej strony. Jeśli strona się nie przeładuje, odśwież ją.', 'This batch has already been sent from this page. If the page does not reload, refresh it.');
+	// Czy na tej stronie wolno jeszcze coś zmieniać. Gdy nie, formularz jest zerowany, żeby nic nie poszło dwa razy
+	function pageOk() {
+		if (filledHere && submitted) { msg(esc(ALREADY()), true); return false; }
+		if (!stale && sameStored()) { return true; }
+		if (filledHere) { clearForm(); filledHere = false; }
+		stale = true;
+		msg(esc(OTHER_TAB), true);
+		return false;
+	}
+	// Wpisuje partię; gdy się nie da, formularz jest zerowany, partia wraca na listę czekających i okno mówi dlaczego
+	function tryFill(index, prefix) {
+		if (!pageOk()) { return; }
+		try { fillBatch(index); } catch (e) {
+			if (filledHere) { clearForm(); }
+			filledHere = false;
+			try { if (state?.pending) { saveState({ ...state, pending: null }); } } catch (_) { /* powód jest już w komunikacie */ }
+			render();
+			msg((prefix ? prefix + ' ' : '') + esc(e.message), true);
+		}
 	}
 
-	// Strażnik: przy wysyłaniu sprawdza, czy formularz nadal odpowiada wpisanej partii.
-	// Niczego nie klika ani nie wysyła – tylko zatrzymuje wysłanie, gdy formularz różni się od planu.
+	// Zapamiętuje, że gracz kliknął wysyłanie. Gdy sam zmienił liczby, partia dostaje te z formularza
+	function markSubmitted() {
+		submitted = true;
+		const n = state.pending.batch, batches = state.plan.batches.slice(), pending = { ...state.pending, submitted: Date.now() };
+		if (guardOff && formDiff(batches[n])) {
+			const sent = new Map();
+			for (const i of boxes()) {
+				const id = boxId(i), u = boxUnit(i), v = i.disabled ? 0 : Math.floor(Number(i.value) || 0);
+				if (v > 0 && UNITS.includes(u)) { if (!sent.has(id)) { sent.set(id, zeros()); } sent.get(id)[u] = v; }
+			}
+			if (sent.size) {
+				batches[n] = { ...batches[n], rows: [...sent].map(([id, send]) => packRow({ id, send })) };
+				const live = new Map(model.rows.map(r => [r.id, r]));
+				pending.snap = Object.fromEntries([...sent.keys()].map(id => [id, UNITS.map(u => live.get(id)?.counts[u] || 0)]));
+			}
+		}
+		try { saveState({ ...state, plan: { ...state.plan, batches }, pending }); } catch (_) { /* brak miejsca: po przeładowaniu okno zapyta */ }
+	}
+
+	// Przed wysłaniem sprawdza, czy formularz to nadal wpisana partia. Niczego nie klika, tylko zatrzymuje pomyłkę.
 	function guard(e) {
-		if (!filledHere || guardOff || !state?.pending) { return; }
-		const btn = e.type === 'click' ? e.target.closest('input[type=submit],button[type=submit],#place_call_form_submit') : null;
-		if (e.type === 'click' && (!btn || btn.classList.contains('evt-button-fill'))) { return; }
-		const diff = formDiff(state.plan.batches[state.pending.batch]);
-		if (!diff.length) { return; }
-		e.preventDefault();
-		e.stopImmediatePropagation();
-		e.stopPropagation();
-		msg(`Zatrzymano wysłanie: formularz różni się od partii ${state.pending.batch + 1} w ${diff.length} polach (np. po ponownym kliknięciu „Wybierz wszystkie”).`, true);
-		ask('Formularz nie zgadza się z planem. Co zrobić?', [
-			['Wpisz partię ponownie', () => { const i = state.pending.batch; resetPending(false); fillBatch(i); }],
-			['Wyślę ręcznie bez kontroli', () => { guardOff = true; msg('Kontrola wyłączona dla tej partii. Wyślij przyciskiem gry.'); }],
-			['Anuluj', null]
+		if (!filledHere || !state?.pending) { return; }
+		if (e.type === 'click') {
+			const b = e.target.closest('input[type=submit],button[type=submit],#place_call_form_submit');
+			if (!b || b.classList.contains('evt-button-fill')) { return; }
+		}
+		const stop = () => { e.preventDefault(); e.stopImmediatePropagation(); };
+		if (!pageOk()) { stop(); return; }
+		if (formTarget()?.join('|') !== state.target) { stop(); followTarget(); return; }
+		const batch = state.plan.batches[state.pending.batch], o = state.opts, now = serverNow();
+		const live = new Map(model.rows.map(r => [r.id, r]));
+		const agreed = !!guardOff && guardOff === formNumbers();
+		let why = '';
+		if (!agreed && formDiff(batch)) { why = tx('Liczby w formularzu są inne niż w planie.', 'The numbers in the form are different from the plan.'); }
+		else if (!agreed && (o.before != null || o.after != null) && batchRows(batch).some(r => late(r, live.get(r.id)?.times || {}, o, now))) { why = TOO_LATE(); }
+		if (!why) { if (e.type === 'submit' && !('FormDataEvent' in window)) { markSubmitted(); } return; }
+		stop();
+		ask(`<span class="warn">${tx('Nie wysłano.', 'Not sent.')}</span> ${esc(why)}`, [
+			[tx('Wpisz jeszcze raz', 'Fill in again'), () => tryFill(state.pending.batch)],
+			[tx('Wyślę mimo to', 'Send anyway'), () => { guardOff = formNumbers(); msg(esc(tx(`Kliknij „${SEND}” jeszcze raz.`, `Click “${SEND}” again.`))); showSendButton(); }]
 		]);
+		panel.scrollIntoView({ block: 'start' });
 	}
-	model.form.addEventListener('submit', guard, true);
-	model.form.addEventListener('click', guard, true);
 
-	function resetPending(keepMsg) {
-		checkRevision();
-		saveState({ ...state, pending: null });
-		filledHere = false;
-		if (!keepMsg) { msg('Odblokowano partię.'); }
+	// ---------- Czy partia wyszła ----------
+	// Porównuje stany wiosek z chwilą wpisania partii
+	function verdict() {
+		const p = state.pending, batch = state.plan.batches[p.batch];
+		const live = new Map(model.rows.map(r => [r.id, r]));
+		const out = { sent: 0, not: 0, unknown: 0, total: batch.rows.length, units: zeros() };
+		for (const r of batchRows(batch)) {
+			const v = live.get(r.id), before = p.snap?.[r.id];
+			// wioska bez wojsk znika z listy, gdy w grze zaznaczone jest „Ukryj puste wioski” (liczy się tylko w tej samej grupie)
+			const emptied = !v && emptyHidden() && full === 'yes' && !!p.group && p.group === readGroup().name;
+			if (!Array.isArray(before) || (!v && !emptied)) { out.unknown++; continue; }
+			const planned = UNITS.reduce((a, u) => a + r.send[u], 0);
+			const drop = UNITS.reduce((a, u, k) => a + Math.min(r.send[u], Math.max(0, before[k] - (v ? v.counts[u] : 0))), 0);
+			if (drop * 2 >= planned) { out.sent++; add(out.units, r.send); } else { out.not++; }
+		}
+		return out;
 	}
-	function confirmSent() {
-		checkRevision();
+	// Czy gracz kliknął wysyłanie tej partii. Zapis z 1.4.0 tego nie wie, tam wystarczy ubytek wojsk
+	const clicked = () => state.pending.submitted === undefined || !!state.pending.submitted;
+	function confirmBatch(got) {
 		const i = state.pending.batch;
-		saveState({ ...state, done: [...state.done, i], pending: null });
+		saveState({ ...state, done: [...state.done, i], got: got ? { ...state.got, [i]: got } : state.got, pending: null });
 		filledHere = false;
 		return i;
 	}
-
-	// Dowód z tabeli: o ile spadły stany wiosek z partii od chwili wpisu (rekrutacja i powroty mogą zawyżać stany).
-	function evidence() {
-		const p = state.pending;
-		const batch = state.plan.batches[p.batch];
-		const live = new Map(model.rows.map(r => [r.id, r]));
-		let planned = 0, dropped = 0, seen = 0;
-		for (const r of batchRows(batch)) {
-			const v = live.get(r.id);
-			const before = p.snap?.[r.id];
-			if (!v || !before) { continue; }
-			seen++;
-			UNITS.forEach((u, k) => { if (r.send[u]) { planned += r.send[u]; dropped += Math.min(r.send[u], Math.max(0, before[k] - v.counts[u])); } });
-		}
-		return { planned, dropped, seen, total: batch.rows.length };
+	const sentText = i => tx(`Partia ${i + 1} wysłana.`, `Batch ${i + 1} sent.`);
+	// Zapisuje partię jako wysłaną i od razu wpisuje następną (jedno kliknięcie gracza = jedna partia)
+	function confirmAndGo(got) {
+		if (!pageOk()) { return; }
+		const i = confirmBatch(got), next = nextOpen();
+		if (next >= 0) { tryFill(next, sentText(i)); } else { render(); msg(''); }
 	}
-
-	// ---------- Widok planu ----------
-	const arrivalText = (r, live) => {
-		const ts = UNITS.filter(u => r.send[u] > 0).map(u => live?.times[u]);
-		if (!live || ts.some(t => t == null)) { return '—'; }
-		const t = (serverNow() || state.opts.now) + Math.max(...ts);
-		return new Date(t).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-	};
-	function render() {
-		output.replaceChildren();
-		delBtn.hidden = !state;
-		if (!state) { return; }
-		const p = state.plan, o = state.opts;
-		const sent = sentTotals();
-		const short = UNITS.filter(u => p.shortage[u] > 0);
-		const size = o.packSize || 100;
-		const missing = Math.max(0, p.wantDeff - p.deff);
-		const bad = missing > 0 || short.length > 0;
-		const head = o.inputMode === 'units' ? `${fmt(p.deff)} z ${fmt(p.wantDeff)} jednostek deffa` : `${fmt(Math.floor(p.deff / size))} z ${fmt(Math.round(p.wantDeff / size))} paczek (${fmt(p.deff)} deffa)`;
-		output.append(el('p', `Plan: ${head} • ${UNITS.filter(u => p.totals[u]).map(u => `${LABEL[u]} ${fmt(p.totals[u])}`).join(' • ')}`, { class: bad ? 'po-warn' : 'po-ok' }));
-		if (bad) {
-			output.append(el('p', 'Brakuje: ' + [missing ? `${fmt(missing)} deffa` : '', ...short.map(u => `${LABEL[u]} ${fmt(p.shortage[u])}`)].filter(Boolean).join(', ') +
-				'. Wiosek na stronie nie starcza – zmniejsz liczbę paczek („Maks.”) albo limity w „Więcej ustawień”.', { class: 'po-warn' }));
-		}
-		if (p.stats) { output.append(el('p', `Wiosek: ${p.stats.villages} • z jednej wioski: ${fmt(p.stats.minDeff)}–${fmt(p.stats.maxDeff)} deffa • najbardziej obciążona wioska: ${p.stats.ratio}× średniej (miecze i łuki liczone drożej niż piki, CK w stajni).`, { class: 'po-note' })); }
-		const ageH = (Date.now() - state.created) / 36e5;
-		if (ageH > 24) { output.append(el('p', `Plan sprzed ${Math.floor(ageH)} h. Wpis sprawdza aktualne stany wojsk.`, { class: 'po-note' })); }
-		const list = el('div', null, { class: 'po-note' });
-		p.batches.forEach((b, i) => {
-			const mark = state.done.includes(i) ? '✓' : state.pending?.batch === i ? '…' : '○';
-			const s = batchSum(b);
-			list.append(el('div', `${mark} ${i + 1}. ${batchName(b)} – ${vil(b.rows.length)} (${UNITS.filter(u => s[u]).map(u => `${LABEL[u]} ${fmt(s[u])}`).join(', ')})${state.done.includes(i) ? ' – potwierdzona' : state.pending?.batch === i ? ' – wpisana, czeka na potwierdzenie' : ''}`));
-		});
-		output.append(list);
-		if (UNITS.some(u => sent[u])) { output.append(el('p', 'Potwierdzone jako wysłane: ' + UNITS.filter(u => sent[u]).map(u => `${LABEL[u]} ${fmt(sent[u])}`).join(', '), { class: 'po-note' })); }
-
-		const box = el('div', null, { class: 'po-box' });
-		output.append(box);
-		const btns = el('div', null, { class: 'po-actions' });
-		const live = new Map(model.rows.map(r => [r.id, r]));
-
-		if (state.pending) {
-			const i = state.pending.batch;
-			const next = p.batches.findIndex((_, j) => j !== i && !state.done.includes(j));
-			if (filledHere) {
-				box.append(el('p', `Partia ${i + 1} wpisana. Sprawdź formularz i wyślij przyciskiem gry „Wysyłanie wsparcia”.`, { class: 'po-ok' }));
-				button(btns, 'Wpisz ponownie', () => { resetPending(true); fillBatch(i); });
-				button(btns, 'Cofnij wpis (nie wysyłam)', () => { resetPending(); render(); });
-			} else {
-				const ev = evidence();
-				const pct = ev.planned ? Math.round(100 * ev.dropped / ev.planned) : 0;
-				box.append(el('p', `Partia ${i + 1} (${batchName(p.batches[i])}) była wpisana. Czy ją wysłałeś?`, { class: 'po-warn' }));
-				box.append(el('p', ev.seen
-					? `Od wpisu w tych wioskach ubyło ${fmt(ev.dropped)} z ${fmt(ev.planned)} wpisanych jednostek (${pct}%)${ev.seen < ev.total ? `; nie widać: ${vil(ev.total - ev.seen)}` : ''}. Rekrutacja i powroty mogą zaniżać ten wynik – w razie wątpliwości sprawdź Przegląd → Rozkazy.`
-					: 'Wiosek z tej partii nie ma na stronie – sprawdź wysłanie w Przegląd → Rozkazy.', { class: 'po-note' }));
-				if (next >= 0) {
-					button(btns, `Wysłana – wpisz partię ${next + 1}`, () => fillBatch(next, true), 'po-main');
-				}
-				button(btns, next >= 0 ? 'Wysłana – tylko potwierdź' : 'Wysłana – potwierdź', () => { confirmSent(); render(); msg('Potwierdzono wysłanie partii.'); }, next >= 0 ? '' : 'po-main');
-				button(btns, 'Nie wysłana – wpisz ponownie', () => { resetPending(true); fillBatch(i); });
-			}
-			box.append(btns);
-			return;
-		}
-		const open = nextOpen();
-		if (open < 0) {
-			box.append(el('p', 'Wszystkie partie potwierdzone. Plan zakończony.', { class: 'po-ok' }));
-			if (state.done.length) { button(btns, 'Cofnij ostatnie potwierdzenie', undoLast); }
-			box.append(btns);
-			return;
-		}
-		if (!p.batches[batchView] || state.done.includes(batchView)) { batchView = open; }
-		const b = p.batches[batchView];
-		if (p.batches.length > 1) {
-			const pick = el('select');
-			p.batches.forEach((x, j) => pick.append(el('option', `${j + 1}. ${batchName(x)} (${vil(x.rows.length)})${state.done.includes(j) ? ' ✓' : ''}`, { value: String(j) })));
-			pick.value = String(batchView);
-			pick.addEventListener('change', () => { batchView = Number(pick.value); render(); });
-			const l = el('label', 'Partia: ', { class: 'po-field' }); l.append(pick); box.append(l);
-		}
-		button(btns, `Wpisz partię ${batchView + 1}`, () => fillBatch(batchView), 'po-main');
-		button(btns, 'Lista do skopiowania', () => {
-			const t = el('textarea', null, { readonly: '', rows: '8' });
-			t.style.width = '100%';
-			t.value = `Cel: ${state.target}\nPartia ${batchView + 1}: ${batchName(b)}\n` + batchRows(b).map(r => {
-				const v = live.get(r.id);
-				return `${v ? v.xy.join('|') : r.id} | ${UNITS.filter(u => r.send[u]).map(u => `${LABEL[u]}: ${r.send[u]}`).join(', ')}`;
-			}).join('\n');
-			box.querySelector('textarea')?.remove();
-			box.append(t);
-		});
-		if (state.done.length) { button(btns, 'Cofnij ostatnie potwierdzenie', undoLast); }
-		box.append(btns);
-		box.append(el('p', 'Kolejność: 1) „Wpisz partię” (zaznacza też „Wybierz wszystkie”), 2) przycisk gry „Wysyłanie wsparcia”.' +
-			' Pozostałe aktywne pola są zerowane, także jednostki ofensywne, rycerz i szlachta.', { class: 'po-note' }));
-		const det = el('details');
-		det.append(el('summary', `Rozkład partii (${vil(b.rows.length)})`));
-		const tbl = el('table', null, { class: 'vis' });
-		const hr = el('tr');
-		['Wioska', 'Odl.', ...b.units.map(u => LABEL[u]), 'Dotarcie*'].forEach(s => hr.append(el('th', s)));
-		tbl.append(hr);
-		const sum = zeros();
-		batchRows(b).forEach(r => {
-			const v = live.get(r.id);
-			const tr = el('tr');
-			tr.append(el('td', v ? v.name : `(brak na stronie: ${r.id})`), el('td', v ? v.dist.toFixed(1) : '—'));
-			b.units.forEach(u => { tr.append(el('td', fmt(r.send[u]))); sum[u] += r.send[u]; });
-			tr.append(el('td', arrivalText(r, v)));
-			tbl.append(tr);
-		});
-		const tot = el('tr');
-		tot.append(el('th', 'Razem'), el('th', ''));
-		b.units.forEach(u => tot.append(el('th', fmt(sum[u]))));
-		tot.append(el('th', ''));
-		tbl.append(tot);
-		const sc = el('div', null, { class: 'po-scroll' });
-		sc.append(tbl);
-		det.append(sc, el('p', '* Przy wysłaniu teraz. Zawsze sprawdź w grze.', { class: 'po-note' }));
-		box.append(det);
-	}
-
-
-	function undoLast() {
-		ask('Cofnąć ostatnie potwierdzenie? Użyj tego tylko, jeśli partia NIE została wysłana.', [
-			['Tak, cofnij', () => {
-				checkRevision();
-				const done = state.done.slice();
-				const last = done.pop();
-				saveState({ ...state, done });
-				batchView = last;
-				render();
-				msg(`Partia ${last + 1} znów czeka na wpis.`);
-			}],
-			['Anuluj', null]
-		]);
-	}
-
-	// ---------- Opracowanie planu ----------
-	function planStats(rows, w) {
-		const loads = rows.map(r => rebuildOf(r.send)).filter(x => x > 0);
-		const deffs = rows.map(r => deffOf(r.send, w)).filter(x => x > 0);
-		const avg = loads.reduce((a, b) => a + b, 0) / (loads.length || 1);
-		return {
-			villages: rows.length,
-			minDeff: deffs.length ? Math.min(...deffs) : 0,
-			maxDeff: deffs.length ? Math.max(...deffs) : 0,
-			ratio: loads.length ? (Math.max(...loads) / avg).toFixed(2).replace('.', ',') : '1'
-		};
-	}
-	function generate(already) {
-		model = readTable();
-		showHeader();
-		const o = readOptions();
-		o.already = already || zeros();
-		const plan = makePlan(model.rows, o);
-		if (!plan.batches.length) { msg('Brak wojsk spełniających ustawienia. Poprzedni plan bez zmian.', true); return; }
-		const compact = {
-			batches: plan.batches.map(b => ({ units: b.units, rows: b.rows.map(packRow) })),
-			totals: plan.totals, deff: plan.deff, wantDeff: plan.wantDeff, wantSpy: plan.wantSpy, shortage: plan.shortage,
-			stats: planStats(plan.rows, o.weights)
-		};
-		delete o.already;
-		saveState({ schema: 3, version: VERSION, target: model.target.join('|'), created: Date.now(), opts: o, plan: compact, done: [], pending: null });
-		savePrefs();
-		batchView = 0;
-		filledHere = false;
-		settingsBox.open = false;
-		render();
-		const short = UNITS.filter(u => plan.shortage[u] > 0).length > 0 || plan.missingDeff > 0 ? [1] : [];
-		msg(`Plan gotowy: ${plural(plan.batches.length, 'partia', 'partie', 'partii')}, ${vil(plan.rows.length)}${already ? ' (brakująca reszta)' : ''}.` + (short.length ? ' Są braki – szczegóły poniżej.' : ''), short.length > 0);
-	}
-
-	button(actions, 'Opracuj plan', () => {
-		if (state?.pending) { throw Error('Najpierw rozstrzygnij wpisaną partię (wysłana / nie wysłana).'); }
-		if (state && nextOpen() >= 0) {
-			const sent = sentTotals();
-			const anySent = UNITS.some(u => sent[u]);
-			ask(anySent
-				? 'Masz niedokończony plan z potwierdzonymi partiami. Nowy plan od zera wyśle obstawę drugi raz.'
-				: 'Masz niedokończony plan. Zastąpić go?', [
-				...(anySent ? [['Zaplanuj brakującą resztę', () => { try { generate(sent); } catch (e) { msg(e.message, true); } }]] : []),
-				[anySent ? 'Nowy plan od zera' : 'Zastąp plan', () => { try { generate(null); } catch (e) { msg(e.message, true); } }],
-				['Anuluj', null]
-			]);
-			return;
-		}
-		generate(null);
-	}, 'po-main');
-	const delBtn = button(actions, 'Usuń plan', () => {
-		if (!state) { msg('Brak zapisanego planu.'); return; }
-		ask('Usunąć zapisany plan? Nie zmienia to żadnych rozkazów w grze.', [
-			['Usuń', () => { try { saveState(null); filledHere = false; render(); msg('Usunięto plan.'); } catch (e) { msg(e.message, true); } }],
-			['Anuluj', null]
-		]);
-	});
-	button(actions, 'Zamknij', () => panel.remove());
-	button(sizeRow, 'Przywróć domyślne', () => {
-		for (const [k, v] of Object.entries(DEFAULTS)) { fields[k].value = String(v); }
-		split.checked = true;
-		for (const u of model.units) {
-			uf[u].en.checked = true; uf[u].wt.value = WEIGHT[u]; uf[u].re.value = 0;
-		}
-		updateModeInfo(); savePrefs();
-		msg('Przywrócono ustawienia domyślne.');
-	});
-	button(sizeRow, 'Ustaw 1000 wiosek na stronę', () => {
-		const input = document.querySelector('#change_pagesize input[name="page_size"]');
-		if (!input || input.disabled || input.readOnly) { throw Error('Nie znalazłem pola liczby wiosek na stronę.'); }
-		input.value = '1000';
-		input.dispatchEvent(new Event('input', { bubbles: true }));
-		input.dispatchEvent(new Event('change', { bubbles: true }));
-		msg('Wpisano 1000. Kliknij w grze „Zmień”, aby przeładować tabelę.');
-	});
-	maxBtn.addEventListener('click', () => {
-		try {
-			const o = readOptions();
-			// Ile deffa mogą oddać wioski (te same filtry co plan: włączone jednostki, „Zostaw”, %, czas, limity)
-			const total = model.rows.map(r => deffOf(capsOf(r, o), o.weights)).filter(d => d > 0 && d >= o.minSend)
-				.sort((a, b) => b - a).slice(0, o.limit).reduce((a, b) => a + b, 0);
-			const n = Math.floor(total / o.packSize);
-			if (o.inputMode === 'units') { fields.deff.value = String(total); } else { fields.packs.value = String(n); }
-			updateModeInfo();
-			savePrefs();
-			msg(`Wioski na stronie mogą oddać ${plural(n, 'paczkę', 'paczki', 'paczek')} (${fmt(total)} deffa) – po odjęciu „Zostaw w wiosce” i z limitami wiosek.`);
-		} catch (e) { msg(e.message, true); }
-	});
-
-	// Drugie kliknięcie skrótu: wpis kolejnej partii (gdy nic nie czeka na potwierdzenie).
-	// Po przeładowaniu: jeśli z wiosek partii ubyło ≥95% wpisanych wojsk, partia na pewno poszła –
-	// potwierdź ją i od razu wpisz następną (jedno kliknięcie skrótu). Inaczej panel pyta jak dotąd.
-	const SENT_PROOF = 0.95;
+	// Po wysłaniu i ponownym uruchomieniu: gdy wszystkie wioski z partii wysłały, nie trzeba o nic pytać
 	function autoAdvance() {
 		if (!state?.pending || filledHere) { return false; }
-		const ev = evidence();
-		if (!ev.planned || ev.seen < ev.total || ev.dropped < ev.planned * SENT_PROOF) { return false; }
-		const i = state.pending.batch;
-		const next = state.plan.batches.findIndex((_, j) => j !== i && !state.done.includes(j));
-		if (next < 0) {
-			confirmSent();
-			render();
-			msg(`Partia ${i + 1} wysłana (ubyło ${Math.round(100 * ev.dropped / ev.planned)}% wojsk). Plan zakończony.`);
-			return true;
-		}
-		try {
-			fillBatch(next, true);
-			msg(`Partia ${i + 1} wysłana (ubyło ${Math.round(100 * ev.dropped / ev.planned)}% wojsk). ` + status.textContent);
-		} catch (e) {
-			render();
-			msg(`Partia ${i + 1} wygląda na wysłaną, ale nie wpisałem następnej: ${e.message}`, true);
-		}
+		const v = verdict();
+		if (v.sent !== v.total || !clicked()) { return false; }
+		confirmAndGo(null);
 		return true;
 	}
 
-	panel.poShortcut = () => {
-		try {
-			if (!state) { msg('Ustaw parametry i opracuj plan.'); return; }
-			if (autoAdvance()) { return; }
-			if (state.pending) {
-				msg(filledHere ? 'Partia jest wpisana – wyślij ją przyciskiem gry.' : 'Najpierw potwierdź, czy poprzednia partia została wysłana.', !filledHere);
-				return;
-			}
-			const i = nextOpen();
-			if (i < 0) { msg('Plan zakończony.'); return; }
-			fillBatch(state.done.includes(batchView) ? i : batchView);
-		} catch (e) { msg(e.message, true); }
-	};
-
-	// ---------- Przywrócenie zapisanego planu ----------
-	try { if (planKey()) { storedRaw = localStorage.getItem(planKey()); state = JSON.parse(storedRaw || 'null'); } } catch (_) { state = null; }
-	if (!(state?.schema === 3 && state.target === model.target.join('|') && Array.isArray(state.plan?.batches) && Array.isArray(state.done))) {
-		state = null;
-	} else if (state.pending && !Number.isInteger(state.pending.batch)) {
-		state.pending = null;
+	// ---------- Rysowanie ----------
+	const line = (t, sep) => UNITS.filter(u => t[u] > 0).map(u => `<span class="gap">${icon(u)} ${fmt(t[u])}</span>`).join(sep || ' ');
+	const dayStart = t => new Date(t).setHours(0, 0, 0, 0);
+	function clock(t) {
+		const d = new Date(t), days = Math.round((dayStart(t) - dayStart(serverNow() ?? t)) / 864e5);
+		const day = days === 0 ? tx('dziś', 'today') : days === 1 ? tx('jutro', 'tomorrow') : `${pad(d.getDate())}.${pad(d.getMonth() + 1)}`;
+		return `${day} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 	}
-	render();
-	if (state) { msg(state.pending ? 'Przywrócono plan. Potwierdź, czy wpisana partia została wysłana.' : 'Przywrócono plan. Możesz wpisać kolejną partię.'); }
-	model.form.before(panel);
-	autoAdvance();
+	function arrival(rows, live) {
+		const now = serverNow();
+		const ts = rows.map(r => { const v = live.get(r.id); return v ? Math.max(...UNITS.filter(u => r.send[u] > 0).map(u => v.times[u] ?? NaN)) : NaN; });
+		if (now == null || !ts.length || ts.some(Number.isNaN)) { return '–'; }
+		const a = clock(now + Math.min(...ts)), b = clock(now + Math.max(...ts));
+		return a === b ? a : `<span class="nw">${a}</span> – <span class="nw">${b}</span>`;
+	}
+	function renderInfo() {
+		const group = readGroup();
+		full = completeness(model, group);
+		const own = Number(gd.player?.villages) || 0;
+		const near = [...document.querySelectorAll('#command_target *')].map(x => x.textContent.trim().replace(/\s+/g, ' ')).filter(t => t.length < 60 && t.includes(`(${model.key})`)).sort((a, b) => a.length - b.length)[0];
+		const target = near ? near.slice(0, near.indexOf(`(${model.key})`)) + `(${model.key})` : model.key;
+		const count = full === 'no' && group.all && own ? tx(`widać ${fmt(model.lines)} z ${fmt(own)} wiosek`, `${fmt(model.lines)} of ${vil(own)} shown`)
+			: full === 'yes' ? vil(model.lines) : tx(`widać ${fmt(model.lines)} ${form3(model.lines, 'wioskę', 'wioski', 'wiosek')}`, `${vil(model.lines)} shown`);
+		$k('info').innerHTML = `<span class="nw">${tx('Cel', 'Target')}: <b>${esc(target)}</b></span> <span>${group.name ? `${tx('Grupa', 'Group')}: <b>${esc(group.name)}</b>, ` : ''}${count}</span>`;
+
+		const none = !model.rows.some(r => DEF.some(u => r.counts[u] > 0));
+		const text = [];
+		if (full === 'no') { text.push(tx('to nie są wszystkie wioski z tej grupy.', 'these are not all villages of this group.')); }
+		if (full === 'maybe') { text.push(tx('ta grupa może mieć więcej wiosek, niż tu widać.', 'this group may have more villages than shown here.')); }
+		if (none) { text.push(full === 'yes' ? tx('w tych wioskach nie ma wolnego deffa. Wybierz inną grupę.', 'there is no free defense in these villages. Choose another group.') : tx('Na tej stronie żadna wioska nie ma wolnego deffa.', 'No village on this page has free defense.')); }
+		const size = pageSizeInput();
+		const canShow = full !== 'yes' && size && Number(size.value) < 1000;
+		if (full !== 'yes' && !canShow) { text.push(tx('Wybierz w grze mniejszą grupę.', 'Choose a smaller group in the game.')); }
+		$k('notice').innerHTML = text.length ? `<div class="bar"><span><b class="warn">${tx('Uwaga:', 'Note:')}</b> ${text.join(' ')}</span>${canShow ? btn('showall', tx('Pokaż wszystkie', 'Show all')) : ''}</div>` : '';
+	}
+	// Podsumowanie obok „Opracuj plan”, zielone kafelki i liczby „Do wysłania”
+	function update() {
+		panel.classList.toggle('ready', !!state && $k('settings').hidden);   // na telefonie „Opracuj plan” schodzi wtedy na dół
+		for (const u of units) { ON[u].closest('.tile').classList.toggle('on', ON[u].checked); }
+		const shown = !$k('settings').hidden;
+		let o = null;
+		try { o = readOptions(); } catch (_) { /* pole w trakcie wpisywania */ }
+		const have = zeros();
+		const every = o && { ...o, enabled: Object.fromEntries(units.map(u => [u, true])) };
+		model.rows.forEach(r => add(have, every && (model.fits || (o.after == null && o.before == null)) ? capsOf(r, every) : r.counts));
+		panel.querySelectorAll('[data-have]').forEach(s => { s.textContent = fmt(have[s.dataset.have]); });
+		const s = $k('summary'), changed = state && (!o || optionsKey(o) !== optionsKey(state.opts));
+		if ($k('again')) { $k('again').hidden = !!changed; }   // po zmianie ustawień liczy się tylko „Opracuj plan”
+		if (changed) {
+			s.innerHTML = `<span class="warn">${tx('Ustawienia zmienione. Opracuj plan ponownie.', 'Settings changed. Make the plan again.')}</span>`;
+		} else if (!o) { s.textContent = ''; }
+		else if (shown) {
+			const other = defUnits.filter(u => o.enabled[u] && o.weights[u] !== 1).map(u => `${icon(u)} = ${o.weights[u]}`).join(', ');
+			s.innerHTML = o.deff || o.spy ? `${tx('Razem', 'Total')}: <b>${amount(o.deff, o.spy)}</b>${other ? ` <span class="g nw">(${other})</span>` : ''}` : '';
+		} else {
+			const order = o.inputMode === 'packs' ? tx(`${packsText(o.packs)} po ${fmt(o.packSize)}${o.spy ? `, zwiad ${o.spyPer} na paczkę` : ''}.`, `${packsText(o.packs)} of ${fmt(o.packSize)}${o.spy ? `, ${o.spyPer} ${o.spyPer === 1 ? 'scout' : 'scouts'} per pack` : ''}.`) : amount(o.deff, o.spy) + '.';
+			const time = o.after == null && o.before == null ? tx('Dotarcie dowolne.', 'Any arrival time.')
+				: `${tx('Dotarcie', 'Arrival')}${o.after != null ? tx(' od ', ' from ') + clock(o.after) : ''}${o.before != null ? tx(' do ', ' to ') + clock(o.before) : ''}.`;
+			s.innerHTML = `${order} ${time}`;
+		}
+	}
+	function showSettings(on) {
+		$k('settings').hidden = !on;
+		act('toggle').textContent = on ? tx('Ukryj ustawienia', 'Hide settings') : tx('Pokaż ustawienia', 'Show settings');
+		act('toggle').setAttribute('aria-expanded', String(on));
+		update();
+	}
+	function showMore(on) {
+		$k('more').hidden = !on;
+		act('more').textContent = (on ? '▾ ' : '▸ ') + tx('Więcej ustawień', 'More settings');
+		act('more').setAttribute('aria-expanded', String(on));
+	}
+	function showMoreFor(field) {
+		if ($k('settings').contains(field)) { showSettings(true); }
+		if ($k('more').contains(field)) { showMore(true); }
+	}
+	const missText = (m, o = state.opts) => {
+		const size = o.packSize;
+		return [m.deff ? (o.inputMode === 'packs' ? packsText(Math.ceil(m.deff / size)).replace(/^1 paczka$/, '1 paczkę') : deffText(m.deff)) : '', m.spy ? spyText(m.spy) : ''].filter(Boolean).join(' + ');
+	};
+	function render() {
+		const out = $k('out');
+		if (!state) { out.innerHTML = ''; update(); return; }
+		const p = state.plan, o = state.opts, live = new Map(model.rows.map(r => [r.id, r]));
+		const already = anyUnits(state.before), size = o.packSize;
+		const lack = Math.max(0, p.wantDeff - p.deff), lackSpy = p.shortage.spy;
+		let html = `<table class="vis res"><tr><th style="width:50%">${already ? tx('Dobrane', 'Added') : tx('Obstawa', 'Support')}</th><th>${tx('Wioski', 'Villages')}</th></tr>
+			<tr><td class="top"><b>${fmt(p.deff)}</b>${tx('deffa', 'defense')}${o.inputMode === 'packs' ? tx(`, czyli ${fmt(Math.floor(p.deff / size))} z ${ofPacks(Math.ceil(p.wantDeff / size))}`, `, ${fmt(Math.floor(p.deff / size))} of ${packsText(Math.ceil(p.wantDeff / size))}`) : ''}</td>
+			<td class="top"><b>${fmt(p.stats?.villages ?? new Set(p.batches.flatMap(b => b.rows.map(r => r[0]))).size)}</b>${p.stats?.maxDeff ? (p.stats.minDeff === p.stats.maxDeff ? tx(`po ${fmt(p.stats.maxDeff)} deffa z każdej`, `${fmt(p.stats.maxDeff)} defense from each`) : tx(`po ${fmt(p.stats.minDeff)}–${fmt(p.stats.maxDeff)} deffa z każdej`, `${fmt(p.stats.minDeff)}–${fmt(p.stats.maxDeff)} defense from each`)) : ''}</td></tr></table>`;
+		if (lack || lackSpy) { html += `<div class="bar"><span><b class="warn">${tx('Brakuje', 'Missing')}: ${amount(lack, lackSpy)}.</b> ${esc(state.why || '')}</span></div>`; }
+
+		// Najważniejszy wiersz: co teraz zrobić
+		const i = nextOpen();
+		html += '<div data-k="step">';
+		if (state.pending && filledHere) {
+			const n = state.pending.batch, next = p.batches.findIndex((_, j) => j !== n && !state.done.includes(j));
+			html += `<div class="bar">${btn('next', tx('Następny krok', 'Next step'), 'big')}<span><b>${tx(`Teraz kliknij „${esc(SEND)}”`, `Now click “${esc(SEND)}”`)}</b> (${tx('partia', 'batch')} ${n + 1}). ${next >= 0
+				? tx(`Potem uruchom skrypt jeszcze raz, wpisze partię ${next + 1}.`, `Then run the script again, it will fill in batch ${next + 1}.`)
+				: tx('Potem uruchom skrypt jeszcze raz, sprawdzi, czy wszystko wyszło.', 'Then run the script again, it will check that everything was sent.')}</span></div>`;
+		} else if (state.pending) {
+			const n = state.pending.batch, v = verdict();
+			const YES = ['sent', tx('Tak, wysłana', 'Yes, sent')], NO = ['unsent', tx('Nie, wpisz jeszcze raz', 'No, fill in again')];
+			const was = tx(`Czy partia ${n + 1} została wysłana?`, `Was batch ${n + 1} sent?`), check = tx('Sprawdź rozkazy w grze.', 'Check your commands in the game.');
+			const [text, list] = v.unknown ? [`${was} <span class="g">${tx(`Nie widać tu ${v.unknown} z ${v.total} jej wiosek.`, `${v.unknown} of its ${vil(v.total)} ${v.unknown === 1 ? 'is' : 'are'} not shown here.`)}</span>`, [YES, NO]]
+				: v.sent === v.total ? [`${was} <span class="g">${tx('Tych wojsk nie ma już w wioskach, ale mogły pójść gdzie indziej.', 'These troops are no longer in the villages, but they may have gone elsewhere.')}</span>`, [YES, NO]]
+				: v.sent ? [`${tx(`Partia ${n + 1}: wojsk ubyło w ${v.sent} z ${v.total} wiosek.`, `Batch ${n + 1}: the troops have left ${v.sent} of ${vil(v.total)}.`)} <span class="g">${clicked() ? check : tx('Nie kliknięto jednak wysyłania tej partii.', 'But sending this batch was not clicked.')}</span>`,
+					(list => (clicked() ? list : list.reverse()))([['partial', tx(`Wysłało ${vil(v.sent)}, dalej`, `${vil(v.sent)} sent, continue`)], ['sent', tx('Wysłały wszystkie', 'All of them sent')], ['unsent', tx('Nie wyszła, wpisz jeszcze raz', 'Not sent, fill in again')]])]
+				: clicked() ? [`${tx(`Wygląda na to, że partia ${n + 1} nie wyszła.`, `It looks like batch ${n + 1} was not sent.`)} <span class="g">${check}</span>`, [['sent', tx('Jednak wysłana', 'It was sent')], ['unsent', tx('Wpisz jeszcze raz', 'Fill in again')]]]
+					: [tx(`Partia ${n + 1} jest niewysłana.`, `Batch ${n + 1} is not sent yet.`), [['unsent', tx('Wpisz jeszcze raz', 'Fill in again')], ['sent', tx('Jednak wysłana', 'It was sent')]]];
+			html += `<div class="bar"><span><b>${text}</b></span></div><div class="bar">${list.map(([a, t]) => btn(a, t)).join('')}</div>`;
+		} else if (i >= 0) {
+			html += `<div class="bar">${btn('next', tx('Następny krok', 'Next step'), 'big')}<span>${tx(`Wpisze partię ${i + 1} do formularza gry.`, `Fills in batch ${i + 1} in the game form.`)}</span></div>`;
+		} else {
+			const sent = sentAll(), m = missing(), d = deffOf(sent, o.weights);
+			const packs = o.inputMode === 'packs' ? tx(` (${fmt(Math.floor(d / size))} z ${ofPacks(Math.ceil(o.deff / size))})`, ` (${fmt(Math.floor(d / size))} of ${packsText(Math.ceil(o.deff / size))})`) : '';
+			html += `<div class="bar"><span><b>${m.deff || m.spy ? tx('Wysłano', 'Sent') : tx('Gotowe, wysłano', 'Done, sent')}: ${amount(d, sent.spy)}</b>${packs}.</span></div>`;
+			if (m.deff || m.spy) { html += `<div class="bar" data-k="again">${btn('topup', tx('Dobierz brakujące: ', 'Add the missing: ') + missText(m), 'big')}${btn('fresh', tx('Nowa obstawa od zera', 'New support from scratch'))}</div>`; }
+		}
+
+		html += '</div>';
+
+		const rows = p.batches.map((b, j) => {
+			const done = state.done.includes(j), now = state.pending?.batch === j;
+			const st = done ? '✓ ' + (state.got[j] ? tx('wysłana częściowo', 'partly sent') : tx('wysłana', 'sent')) : now ? `<b>${filledHere ? tx('wpisana', 'filled in') : tx('sprawdź', 'check')}</b>`
+				: tx('czeka', 'waiting') + (j !== i && (!state.pending || filledHere) ? ` <span class="nw">(${link('pick_' + j, tx('wpisz tę', 'fill in this one'))})</span>` : '');
+			return `<tr class="${done ? 'g' : ''}"><td>${now ? `<b>${j + 1}</b>` : j + 1}</td><td>${line(state.got[j] || batchSum(b))}</td><td>${vil(state.got[j]?.villages ?? b.rows.length)}</td><td>${done ? '' : arrival(batchRows(b), live)}</td><td>${st}</td></tr>`;
+		}).join('');
+		html += `<table class="vis bt"><tr><th style="width:8%">${tx('Partia', 'Batch')}</th><th>${tx('Wojska', 'Troops')}</th><th style="width:14%">${tx('Ile wiosek', 'Villages')}</th><th style="width:28%">${tx('Dotarcie, jeśli teraz', 'Arrival if sent now')}</th><th style="width:19%">${tx('Stan', 'Status')}</th></tr>${rows}</table>
+			<div class="links">${link('villages', tx('Pokaż wioski', 'Show villages'))} ${link('copy', tx('Kopiuj listę', 'Copy list'))} ${state.pending && filledHere ? link('unfill', tx('Cofnij wpis', 'Undo filling')) : ''} ${!state.pending && state.done.length ? link('undo', tx(`Partia ${state.done.at(-1) + 1} jednak nie wyszła`, `Batch ${state.done.at(-1) + 1} was not sent after all`)) : ''} ${link('delete', tx('Usuń plan', 'Delete plan'))}</div>
+			<div data-k="list"></div>`;
+		out.innerHTML = html;
+		update();
+	}
+	function perVillage() {
+		const all = new Map();
+		state.plan.batches.forEach(b => batchRows(b).forEach(r => all.set(r.id, add(all.get(r.id) || zeros(), r.send))));
+		return all;
+	}
+	function toggleVillages() {
+		const box = $k('list');
+		if (box.querySelector('table')) { box.innerHTML = ''; act('villages').textContent = tx('Pokaż wioski', 'Show villages'); return; }
+		const live = new Map(model.rows.map(r => [r.id, r])), us = UNITS.filter(u => state.plan.totals[u] > 0);
+		const rows = [...perVillage()].map(([id, s]) => { const v = live.get(id); return `<tr><td>${v ? esc(v.name) : `<span class="g">${tx('nie ma na stronie', 'not on this page')}</span>`}</td><td>${v ? v.dist.toFixed(1) : '–'}</td>${us.map(u => `<td>${s[u] ? fmt(s[u]) : ''}</td>`).join('')}</tr>`; }).join('');
+		box.innerHTML = `<div class="scroll"><table class="vis"><tr><th>${tx('Wioska', 'Village')}</th><th>${tx('Odległość', 'Distance')}</th>${us.map(u => `<th>${icon(u)}</th>`).join('')}</tr>${rows}</table></div>`;
+		act('villages').textContent = tx('Ukryj wioski', 'Hide villages');
+	}
+	function copyList() {
+		const live = new Map(model.rows.map(r => [r.id, r]));
+		const text = `${tx('Cel', 'Target')}: ${state.target}\n` + state.plan.batches.map((b, i) => `\n${tx('Partia', 'Batch')} ${i + 1}\n` + batchRows(b).map(r =>
+			`${live.get(r.id)?.xy.join('|') || r.id}: ${UNITS.filter(u => r.send[u]).map(u => `${UNIT_NAMES[u]} ${r.send[u]}`).join(', ')}`).join('\n')).join('\n');
+		const area = document.createElement('textarea');
+		area.readOnly = true; area.rows = 8; area.value = text;
+		$k('list').replaceChildren(area);
+		act('villages').textContent = tx('Pokaż wioski', 'Show villages');
+		area.select();
+		let ok = false;
+		try { ok = document.execCommand('copy'); } catch (_) { /* gracz skopiuje sam z pola */ }
+		msg(ok ? tx('Lista skopiowana.', 'List copied.') : tx('Skopiuj listę z pola na dole.', 'Copy the list from the box below.'));
+	}
+
+	// ---------- Opracowanie planu ----------
+	function generate(topUp) {
+		model = readTable();
+		renderInfo();
+		const o = readOptions();
+		checkOptions(o);
+		const before = topUp ? sentAll() : zeros();
+		const plan = makePlan(model.rows, { ...o, already: before });
+		if (!plan.wantDeff && !plan.wantSpy) { throw Error(tx('Wysłano już tyle, ile trzeba.', 'Enough has already been sent.')); }
+		if (!plan.batches.length || (plan.wantDeff && !plan.deff && !plan.totals.spy)) { throw Error(tx('Nie ma czego wysłać. ', 'There is nothing to send. ') + reason(o, !plan.wantDeff, plan.wantDeff)); }
+		const deffs = plan.rows.map(r => deffOf(r.send, o.weights)).filter(x => x > 0);
+		if (filledHere) { clearForm(); filledHere = false; }
+		saveState({
+			schema: 3, version: VERSION, target: model.key, created: Date.now(), opts: o, before,
+			why: plan.missingDeff ? reason(o, false, plan.wantDeff) : plan.shortage.spy ? reason(o, true) : '',
+			plan: {
+				batches: plan.batches.map(b => ({ units: b.units, rows: b.rows.map(packRow) })),
+				totals: plan.totals, deff: plan.deff, wantDeff: plan.wantDeff, wantSpy: plan.wantSpy, shortage: plan.shortage,
+				stats: { villages: plan.rows.length, minDeff: deffs.length ? Math.min(...deffs) : 0, maxDeff: deffs.length ? Math.max(...deffs) : 0 }
+			},
+			done: [], got: {}, pending: null
+		});
+		savePrefs();
+		msg('');
+		showSettings(false);
+		render();
+		if (panel.getBoundingClientRect().top < 0) { panel.scrollIntoView(); }
+	}
+	function planClicked() {
+		if (state?.pending && !filledHere) {
+			if (clicked() && verdict().sent === state.plan.batches[state.pending.batch].rows.length) { confirmBatch(null); } else { throw Error(tx(`Najpierw odpowiedz niżej, czy partia ${state.pending.batch + 1} wyszła.`, `First answer below if batch ${state.pending.batch + 1} was sent.`)); }
+		}
+		const sent = sentAll();
+		if (!anyUnits(sent)) { generate(false); return; }
+		const o = readOptions();
+		checkOptions(o);
+		const d = deffOf(sent, o.weights);
+		// „Maks.” liczy to, co jest teraz w wioskach, więc dobieramy tyle ponad już wysłane
+		const top = autoMax ? { ...o, deff: o.deff + d, spy: o.spy + sent.spy } : o;
+		const m = { deff: Math.max(0, top.deff - d), spy: Math.max(0, top.spy - sent.spy) };
+		ask(tx(`Do tego celu wysłano już ${amount(d, sent.spy)}.`, `${amount(d, sent.spy)} already sent to this target.`), [
+			...(m.deff || m.spy ? [[(autoMax ? tx('Dobierz jeszcze: ', 'Add more: ') : tx('Dobierz brakujące: ', 'Add the missing: ')) + missText(m, o), () => {
+				if (autoMax) { autoMax = null; setRadio('mode', 'units'); F.deff.value = String(top.deff); F.spy.value = String(top.spy); }
+				generate(true);
+			}]] : []),
+			[tx('Nowa obstawa od zera', 'New support from scratch'), () => generate(false)],
+			[tx('Anuluj', 'Cancel'), () => { msg(''); update(); }]
+		]);
+	}
+	// „Maks.”: po kliknięciu liczba idzie za zmianami ustawień, dopóki gracz nie wpisze własnej
+	let autoMax = null;   // 'packs', 'units' albo null
+	function fillMax(mode) {
+		const o = readOptions(), total = capacity(o), field = mode === 'units' ? F.deff : F.packs;
+		const was = field.value;
+		setRadio('mode', mode);
+		field.value = String(mode === 'units' ? total : Math.floor(total / o.packSize));
+		if (!total) { msg(esc(reason(o)), true); } else if (was === '0' || autoMax !== mode) { msg(''); }
+		autoMax = mode;
+	}
+	function followMax() {
+		if (autoMax) { try { fillMax(autoMax); } catch (_) { /* pole w trakcie wpisywania */ } }
+	}
+	function deletePlan() {
+		const drop = () => { if (filledHere) { clearForm(); } saveState(null); filledHere = false; msg(''); render(); showSettings(true); };
+		if (!anyUnits(sentAll()) && !(state.pending && !filledHere)) { drop(); return; }
+		ask(tx('Skrypt zapomni, ile już wysłano do tego celu. Wojska w drodze zostają bez zmian.', 'The script will forget how much was sent to this target. Troops on the way are not affected.'), [
+			[tx('Usuń plan', 'Delete plan'), drop], [tx('Anuluj', 'Cancel'), () => { msg(''); update(); }]
+		]);
+	}
+	// „Następny krok” i skrót przy otwartym oknie
+	function nextStep() {
+		if (!state) { msg(tx('Najpierw kliknij „Opracuj plan”.', 'Click “Make plan” first.')); return; }
+		if (!pageOk()) { return; }
+		if (state.pending && filledHere) {
+			if (formDiff(state.plan.batches[state.pending.batch])) { tryFill(state.pending.batch); } else { showSendButton(); }
+			return;
+		}
+		if (state.pending) { if (!autoAdvance()) { panel.scrollIntoView(); } return; }
+		if (nextOpen() >= 0) { tryFill(nextOpen()); }
+	}
+	// Wszystkie wioski na jednej stronie: wpisuje 1000 i klika w grze „Zmień” (jedno kliknięcie = jedna zmiana)
+	function showAll() {
+		const input = pageSizeInput(), send = input?.form?.querySelector('[type=submit]');
+		if (!send) { throw Error(tx('Nie widzę pola z liczbą wiosek na stronie.', 'The “Villages per page” field is not visible.')); }
+		input.value = '1000';
+		send.click();
+	}
+
+	const ACTIONS = {
+		toggle: () => showSettings($k('settings').hidden),
+		more: () => showMore($k('more').hidden),
+		defaults: () => { autoMax = null; setDefaults(); savePrefs(); update(); msg(tx('Przywrócono ustawienia domyślne.', 'Default settings restored.')); },
+		plan: planClicked,
+		max_packs: () => { fillMax('packs'); update(); savePrefs(); }, max_units: () => { fillMax('units'); update(); savePrefs(); },
+		next: nextStep,
+		sent: () => confirmAndGo(null),
+		partial: () => { const v = verdict(); confirmAndGo({ ...v.units, villages: v.sent }); },
+		unsent: () => tryFill(state.pending.batch),
+		topup: () => generate(true), fresh: () => generate(false),
+		villages: toggleVillages, copy: copyList, delete: deletePlan, showall: showAll,
+		unfill: () => { clearForm(); saveState({ ...state, pending: null }); filledHere = false; msg(''); render(); },
+		undo: () => {
+			const done = state.done.slice(), last = done.pop(), got = { ...state.got };
+			delete got[last];
+			saveState({ ...state, done, got });
+			msg(''); render();
+		}
+	};
+	panel.addEventListener('click', e => {
+		const b = e.target.closest('[data-act]');
+		if (!b) { return; }
+		e.preventDefault();
+		e.stopPropagation();
+		const a = b.dataset.act;
+		if (!['toggle', 'more', 'villages', 'copy', 'showall', 'defaults', 'max_packs', 'max_units'].includes(a) && !pageOk()) { return; }
+		attempt(() => {
+			if (a.startsWith('answer_')) { const fn = answers[+a.slice(7)]; msg(''); fn(); }
+			else if (a.startsWith('pick_')) { tryFill(+a.slice(5)); }
+			else { ACTIONS[a](); }
+		});
+	});
+	panel.addEventListener('keydown', e => { if (e.key === ' ' && e.target.matches('a[data-act]')) { e.preventDefault(); e.target.click(); } });
+	// Wejście do pola zaznacza liczbę, więc wpisana zastępuje starą
+	panel.addEventListener('focusin', e => { if (e.target.matches('.n,.time')) { e.target.select(); } });
+	panel.addEventListener('mousedown', e => { if (e.button === 0 && e.target.matches('.time')) { e.preventDefault(); e.target.focus(); e.target.select(); } });
+	// Sama godzina wystarczy: minuty dostają 00, a pusta data – dziś albo jutro, jeśli ta godzina już minęła
+	function completeTime(k, hour) {
+		const h = F[k + 'H'], m = F[k + 'M'], d = F[k + 'D'];
+		if (hour && h.value && !m.value) { m.value = '00'; }
+		if (hour && !h.value && !Number(m.value)) { m.value = ''; }
+		const now = serverNow();
+		if (h.value && !d.value && now != null) {
+			const t = new Date(now);
+			if (+h.value * 60 + +m.value <= t.getHours() * 60 + t.getMinutes()) { t.setDate(t.getDate() + 1); }
+			d.value = `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+		}
+	}
+	panel.addEventListener('focusout', e => {
+		const k = e.target.dataset?.f?.match(/^(after|before)([HM])$/);
+		if (k) { completeTime(k[1], k[2] === 'H'); if (/^\d$/.test(e.target.value)) { e.target.value = pad(e.target.value); } followMax(); update(); }
+	});
+	// Wpisanie liczby od razu wybiera linię, do której należy pole
+	panel.addEventListener('input', e => {
+		const f = e.target.dataset?.f || '';
+		if (['packs', 'packSize', 'spyPer'].includes(f)) { setRadio('mode', 'packs'); }
+		if (['deff', 'spy'].includes(f)) { setRadio('mode', 'units'); }
+		if (/^(after|before)[DHM]$/.test(f)) { setRadio('arr', 'window'); if (f.endsWith('H')) { const m = F[f.slice(0, -1) + 'M']; if (e.target.value && !m.value) { m.value = '00'; } } }
+		if (['packs', 'deff'].includes(f) || (autoMax && getRadio('mode') !== autoMax)) { autoMax = null; } else { followMax(); }
+		update();
+	});
+	panel.addEventListener('change', () => { update(); savePrefs(); });
+	panel.poShortcut = () => attempt(nextStep);
+
+	// Prawdziwe wysłanie formularza. Gra czasem najpierw pyta w swoim oknie, a wtedy zdarzenia „submit” nie ma
+	model.form.addEventListener('formdata', () => { if (filledHere && !submitted && state?.pending && sameStored()) { markSubmitted(); } });
+	document.addEventListener('submit', e => { if (e.target === model.form) { guard(e); } }, true);
+	document.addEventListener('click', e => { if (model.form.contains(e.target)) { guard(e); } }, true);
+
+	// ---------- Start ----------
+	function start() {
+		autoMax = null;
+		renderInfo();
+		setDefaults();
+		loadPrefs();
+		loadState();
+		if (state) { applyPlanOptions(state.opts); }
+		showMore(false);
+		showSettings(!state);
+		render();
+	}
+	const host = document.querySelector('#content_value');
+	if (host) { host.prepend(panel); } else { model.form.before(panel); }
+	start();
+	if (panel.getBoundingClientRect().top < 0) { panel.scrollIntoView(); }
+	attempt(autoAdvance);
+
+	// Cel można zmienić bez przeładowania strony: okno przechodzi wtedy na plan nowego celu
+	function followTarget() {
+		const filled = filledHere;
+		if (submitted) { stale = true; }   // wojska na tej stronie są sprzed wysłania
+		attempt(() => {
+			if (filled) { clearForm(); filledHere = false; if (!submitted && sameStored()) { saveState({ ...state, pending: null }); } }
+			try { model = readTable(); } catch (e) { render(); throw e; }
+			start();
+			msg(filled ? tx('Cel się zmienił, więc wyczyściłem wpisaną partię.', 'The target has changed, so the filled-in batch was cleared.') : '', true);
+		});
+	}
+	setInterval(() => {
+		const now = formTarget()?.join('|');
+		if (now && now !== model.key && !/^input[xy]$/.test(document.activeElement?.id || '')) { followTarget(); }
+	}, 1000);
 })();
