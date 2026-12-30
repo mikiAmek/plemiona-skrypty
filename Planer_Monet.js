@@ -1,5 +1,5 @@
 /*
- * Planer Monet v1.9.8
+ * Planer Monet v1.9.9
  * Autor: Mavionis
  *
  * Przegląd > Budynki: uruchom skrypt. (Na innym ekranie przenosi do Przeglądu > Budynki ze wszystkimi wioskami.)
@@ -20,7 +20,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer Monet', 'Coin Planner (Planer Monet)');
-	const VERSION = 'v1.9.8';
+	const VERSION = 'v1.9.9';
 	const NS = 'PlanerMonet';
 	const PALACE_REQ = { main: 20, smith: 20, market: 10 };
 	const REQ_NAMES = tx({ main: 'Ratusz', smith: 'Kuźnia', market: 'Rynek' }, { main: 'Headquarters', smith: 'Smithy', market: 'Market' });
@@ -111,7 +111,7 @@
 			list.push({
 				id, name, x: Number(m[1]), y: Number(m[2]),
 				main: lvl('main'), smith: lvl('smith'), market: lvl('market'), storage: lvl('storage'),
-				palace: lvl('snob') > 0, queuedPalace: queue.find('img[src*="buildings/snob."]').length > 0
+				palace: lvl('snob') > 0, queuedPalace: queue.find('img[src*="buildings/snob"]').length > 0
 			});
 		});
 		return list;
@@ -316,12 +316,25 @@
 		$('#' + NS).remove();
 		if (!$('#' + NS + '_css').length) {
 			$('head').append(`<style id="${NS}_css">#${NS} label{display:inline;margin:0;white-space:nowrap}#${NS} [data-by] label{white-space:normal}#${NS} input[type=text]{vertical-align:middle}
-				#${NS} input[type=checkbox]{vertical-align:middle;margin:0 3px 0 0}#${NS} small{color:#5a4a2a}#${NS} td.num{text-align:right;white-space:nowrap}</style>`);
+				#${NS} input[type=checkbox]{vertical-align:middle;margin:0 3px 0 0}#${NS} small{color:#5a4a2a}#${NS} td.num{text-align:right;white-space:nowrap}
+				@media (max-width:640px){
+					#${NS}{max-width:calc(100vw - 14px);box-sizing:border-box;overflow-wrap:break-word}
+					#${NS},#${NS} table.vis td,#${NS} table.vis th{font-size:13px;line-height:17px}
+					#${NS} table.vis td,#${NS} table.vis th{padding:3px 4px;height:auto}
+					#${NS} small{font-size:12px}
+					#${NS} input[type=text]{box-sizing:border-box;width:42px!important;height:26px;min-height:0;margin:1px 0;padding:0 5px;font-size:15px}
+					#${NS} input[type=radio],#${NS} input[type=checkbox]{width:18px;height:18px;min-width:0;margin:0 4px 0 0;vertical-align:middle}
+					#${NS} .${NS}_set td:first-child{width:102px!important}
+					#${NS} #${NS}_h,#${NS} #${NS}_min{width:32px!important}
+					#${NS} #${NS}_skip{width:100%!important}
+					#${NS} #${NS}_skip+small{display:none}
+					#${NS} .${NS}_rank td.num{white-space:normal}
+				}</style>`);
 		}
 		$($('#content_value').length ? '#content_value' : '#mobileContent').first().prepend(`
 			<div id="${NS}" class="vis" style="padding:8px;margin-bottom:10px">
 				<h3 style="margin:0 0 6px 0">${NAME} <small>${VERSION}</small></h3>
-				<table class="vis" style="width:100%">
+				<table class="vis ${NS}_set" style="width:100%">
 					<tr><th colspan="2">${tx(`Ustawienia`, `Settings`)}</th></tr>
 					<tr><td style="width:150px;vertical-align:top;padding-top:6px">${tx('Podziel wioski według', 'Split villages by')}</td><td>
 						<div data-by="far"><label><input type="radio" name="${NS}_by" value="far" ${s.by === 'far' ? 'checked' : ''}> ${tx('odległości od Pałacu: najdalej', 'distance to the Academy: up to')}</label>
@@ -458,7 +471,7 @@
 				${a.tooFar.length ? `<br>${tx('Za daleko, pomijam', 'Too far, left out')}: <small>${a.tooFar.map(v => v.name).sort((x, y) => x.localeCompare(y, undefined, { numeric: true })).map(esc).join(', ')}</small>` : ''}</p>
 			<p style="margin:0 0 4px 0"><a href="#" id="${NS}_bb"><b>[${tx('skopiuj cały plan w BB', 'copy the whole plan as BB code')}]</b></a> ${copyLink(a.ranking.map(g => g.palace), tx('współrzędne Pałaców', 'Academy coordinates'))}</p>
 			<div id="${NS}_copybox" style="display:none;margin:2px 0 4px 0"><textarea rows="4" readonly style="width:98%"></textarea><br><small>${tx('Skopiowane do schowka (jeśli przeglądarka pozwoliła).', 'Copied to the clipboard (if the browser allowed it).')}</small></div>
-			<div style="overflow-x:auto"><table class="vis" style="width:100%">
+			<div style="overflow-x:auto"><table class="vis ${NS}_rank" style="width:100%">
 				<tr><th>${tx('Nr', 'No.')}</th><th>${tx('Bij monety w', 'Mint in')}</th><th>${tx('Surowce z', 'Resources from')}</th><th>${tx('Najdalej (pola)', 'Farthest (fields)')}</th><th>${tx('Bonus flagi', 'Flag Booster')}</th></tr>
 				${rank}
 			</table></div>

@@ -1,5 +1,5 @@
 /*
- * Kopiuj Stronę v1.0.6
+ * Kopiuj Stronę v1.0.7
  * Autor: Mavionis
  *
  * Kopiuje do schowka dane otwartej strony gry, żeby gracz mógł je sam wkleić do planera plemienia
@@ -29,7 +29,7 @@
 	'use strict';
 
 	const NAME = 'Kopiuj Stronę';
-	const VERSION = 'v1.0.6';
+	const VERSION = 'v1.0.7';
 	const FORMAT = 'nexus-page-v1';
 	const NS = 'KopiujStrone';
 	const TOKEN = /((?:[?&](?:amp;)?|\\u0026)(?:h|csrf|hash)=)[^&"'\s<>#\\]*/gi;  // tokeny w adresach
@@ -49,6 +49,9 @@
 		ally: ['reservations', 'contracts'], am_troops: null, am_village: ['', 'template'], am_warehouse: null,
 		statue: ['overview']
 	};
+
+	// Tabele przeglądów i ich tryby
+	const TABLES = { units_table: 'units', commands_table: 'commands', incomings_table: 'incomings', production_table: 'prod', buildings_table: 'buildings', group_assign_table: 'groups' };
 
 	const notify = (msg, type = 'InfoMessage') => { if (typeof UI !== 'undefined' && UI[type]) { UI[type](msg); } else { alert(msg); } };
 	const rootOf = d => d.querySelector('#content_value') || d.querySelector('#mobileContent');
@@ -83,7 +86,9 @@
 			conflict = !!(fromTab && fromTab !== mode);
 		} else {
 			const fromUrl = word(url.get('mode'));
-			mode = fromUrl || fromTab;
+			// aplikacja na telefonie: adres bywa bez trybu, a zakładek nie ma – wtedy tryb z tabeli przeglądu
+			const fromTable = screen === 'overview_villages' ? Object.keys(TABLES).find(id => document.getElementById(id)) : '';
+			mode = fromUrl || fromTab || (fromTable ? TABLES[fromTable] : '');
 			conflict = !!(fromUrl && fromTab && fromUrl !== fromTab);
 		}
 		const chosenEl = rootOf(document).querySelector('strong.group-menu-item[data-group-id]');
