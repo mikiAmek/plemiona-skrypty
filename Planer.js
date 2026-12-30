@@ -1,5 +1,5 @@
 /*
- * Planer v2.10.0
+ * Planer v2.10.2
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -31,7 +31,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer', 'Attack Planner (Planer)');
-	const VERSION = 'v2.10.0';
+	const VERSION = 'v2.10.2';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 	const TROOPS = UNITS.filter(n => n !== 'snob');   // szlachciców ustawia osobne pole z liczbą
@@ -100,8 +100,8 @@
 		return m ? `${pad(m[1])}:${m[2]}:${m[3] || '00'}${m[4] ? ':' + m[4].padEnd(3, '0') : ''}` : text;
 	}
 	function fullDate(raw, done = true) {
-		const text = String(raw).trim().replace(/^(\d{2})(\d{2})(\d{2}|\d{4})?$/, (all, d, m, y) => `${d}.${m}.${y || ''}`);
-		const m = text.match(/^(\d{1,2})[.,/ -](\d{1,2})(?:[.,/ -](\d{4}|\d{2})?)?$/);
+		const text = String(raw).trim().replace(/^(\d{1,2}) (\d{1,2}) (\d{4}|\d{2})$/, '$1.$2.$3').replace(/^(\d{2})(\d{2})(\d{2}|\d{4})?$/, (all, d, m, y) => `${d}.${m}.${y || ''}`);
+		const m = text.match(/^(\d{1,2})[.,/ -](\d{1,2})(?:[.,/-](\d{4}|\d{2})?)?$/);
 		// w trakcie pisania „30.1” może być początkiem „30.12”, a „30.12.20” – początkiem „30.12.2026”
 		if (!m || (!done && (m[2].length < 2 || (m[3] || '').length === 2))) { return text; }
 		const year = Number(todayStr().slice(6)), date = y => `${pad(m[1])}.${pad(m[2])}.${y}`;
@@ -231,7 +231,7 @@
 		if (!['atak', 'klin'].includes(s.mode)) { s.mode = 'atak'; }
 		const troops = list => (Array.isArray(list) ? list.filter(n => TROOPS.includes(n)) : null);
 		s.offUnits = troops(s.offUnits) || DEFAULTS.offUnits.slice();
-		s.byMode = Object.fromEntries(['atak', 'klin'].filter(m => s.byMode && s.byMode[m]).map(m => [m, { preset: s.byMode[m].preset, offUnits: troops(s.byMode[m].offUnits) || [], landing: String(s.byMode[m].landing || ''), dayPicked: !!s.byMode[m].dayPicked }]));
+		s.byMode = Object.fromEntries(['atak', 'klin'].filter(m => s.byMode && s.byMode[m]).map(m => [m, { preset: s.byMode[m].preset, offUnits: troops(s.byMode[m].offUnits) || [], landing: String(s.byMode[m].landing || ''), dayPicked: !!s.byMode[m].dayPicked, fromTrain: !!s.byMode[m].fromTrain }]));
 		s.own = { own1: troops(s.own && s.own.own1), own2: troops(s.own && s.own.own2) };
 		if (!['off', 'deff', 'all', 'custom'].includes(s.preset) && !(['own1', 'own2'].includes(s.preset) && s.own[s.preset])) { s.preset = 'off'; }
 		return s;
@@ -241,14 +241,14 @@
 	// Za pierwszym razem Klin zaczyna od defensywnych, Atak od ofensywnych.
 	function switchMode(s, mode, targetId) {
 		if (s.mode === mode) { return s; }
-		const byMode = Object.assign({}, s.byMode, { [s.mode]: { preset: s.preset, offUnits: s.offUnits, landing: s.landing, dayPicked: s.dayPicked } });
+		const byMode = Object.assign({}, s.byMode, { [s.mode]: { preset: s.preset, offUnits: s.offUnits, landing: s.landing, dayPicked: s.dayPicked, fromTrain: s.fromTrain } });
 		const t = byMode[mode] || { preset: mode === 'klin' ? 'deff' : 'off', offUnits: s.offUnits, landing: '' };
-		return freshLanding(Object.assign({}, s, { mode, byMode, preset: t.preset, offUnits: t.offUnits, landing: t.landing || '', dayPicked: !!t.dayPicked }), targetId);
+		return freshLanding(Object.assign({}, s, { mode, byMode, preset: t.preset, offUnits: t.offUnits, landing: t.landing || '', dayPicked: !!t.dayPicked, fromTrain: !!t.fromTrain }), targetId);
 	}
 	// zapamiętana godzina: w Klinie tylko dla tej samej wioski i gdy jeszcze nie minęła; w Ataku miniona → ta sama godzina dziś albo jutro
 	function freshLanding(s, targetId) {
 		const [, time] = splitLanding(s.landing), past = !(parseLanding(s.landing) > nowMs());
-		if (s.mode === 'klin') { return past || s.klinFor !== targetId ? Object.assign({}, s, { landing: '', dayPicked: false }) : s; }
+		if (s.mode === 'klin') { return past || s.klinFor !== targetId ? Object.assign({}, s, { landing: '', dayPicked: false, fromTrain: false }) : s; }
 		return time && past ? Object.assign({}, s, { landing: `${autoDate(time)} ${time}`, dayPicked: false }) : s;
 	}
 	// data, gdy gracz jej nie wpisał: dzisiaj, a jeśli godzina już minęła – jutro
@@ -259,7 +259,7 @@
 	// pole z datą ma zawsze pokazywać to, co liczy lista
 	function syncDate(state, s) {
 		const [date, time] = splitLanding(s.landing);
-		state.ldate = date;
+		state.ldate = date; state.fromTrain = !!s.fromTrain;
 		state.dateManual = !!date && (!!s.dayPicked || date !== autoDate(time));
 	}
 
@@ -436,18 +436,19 @@
 		? `<b>${esc(info)}</b> <span style="color:#b00">${tx('(sprawdź, czy to nie kilka offów)', '(check that these are not just nukes)')}</span>` : esc(info || ''));
 	// Klin: wpisz godzinę z karety widocznej na stronie
 	function fillTrain(state, s) {
-		if (s.landing) {   // godzina wybrana wcześniej dla tej wioski zostaje
+		const train = findTrain();
+		if (s.landing && !(s.fromTrain && train)) {   // godzina wybrana przez gracza dla tej wioski zostaje
 			const same = readPageIncomings().some(g => g.length > 1 && noMs(lastOf(g).text) === noMs(s.landing));
 			state.info = same ? TRAIN_INFO : '';
 			return s;
 		}
-		const train = findTrain();
 		if (!train) {
 			state.info = readPageIncomings().length ? tx('nie widzę karety – wybierz atak', 'no noble train – pick an attack') : '';
 			return s;
 		}
 		state.ldate = splitLanding(noMs(train.text))[0]; state.dateManual = true; state.info = TRAIN_INFO;
-		return Object.assign({}, s, { landing: noMs(train.text) });
+		state.fromTrain = true;
+		return Object.assign({}, s, { landing: noMs(train.text), fromTrain: true });
 	}
 	function render(state) {
 		const { s, target, groups } = state;
@@ -530,7 +531,7 @@
 		};
 		const read = () => ({
 			mode: $(`input[name=${NS}_mode]:checked`).val() || 'atak',
-			landing: readLanding(), dayPicked: !!state.dateManual,
+			landing: readLanding(), dayPicked: !!state.dateManual, fromTrain: !!state.fromTrain,
 			nobles: Math.min(num($(`#${NS}_nobles`).val(), DEFAULTS.nobles), 10),
 			reserve: Math.min(num($(`#${NS}_reserve`).val(), 0), 10),
 			escortFirst: readEscort('first'), escort: readEscort('next'),
@@ -539,15 +540,19 @@
 			offUnits: checkedUnits(), own: state.own || state.s.own, byMode: state.s.byMode,
 			klinFor: state.s.mode === 'klin' ? state.target.id : state.s.klinFor
 		});
+		const save = () => { state.s = read(); state.last = JSON.stringify(state.s); storageSet('ustawienia', state.s); };
 		// zmiana ustawień: przelicz
 		// data i godzina wpisane albo wklejone razem do jednego okienka
 		const splitBoth = (box, done) => {
-			const m = String(box.value).trim().match(/^(\d{1,2}[.,/-]\d{1,2}(?:[.,/-]\d{2,4})?)[.,]?\s+(\d{1,2}:\d{2}(:\d{2}\S*)?)$/);
-			if (!m || (!done && !m[3])) { return; }
+			const m = String(box.value).trim().match(/^(\d{1,2}[.,/-]\d{1,2}(?:[.,/-]\d{2,4})?)[.,]?\s+(\d{3,6}|\d{1,2}[:.]\d{2}(?:[:.]\d{2}\S*)?)$/);
+			if (!m || !done) { return; }
+			const year = Number(todayStr().slice(6));
+			if (box === dateBox[0] && [year, year + 1].includes(Number(m[2]))) { dateBox.val(fullDate(`${m[1].replace(/[.,/-]$/, '')}.${m[2]}`)); return; }   // „30.12 2027” w dacie to rok
 			dateBox.val(fullDate(m[1])); timeBox.val(fullTime(m[2], true)); state.dateManual = true;
 		};
 		$('#' + NS).on('input change', 'table:first input', function (e) {
 			if (this === dateBox[0]) { state.dateManual = String(this.value).trim() !== ''; }
+			if ((this === dateBox[0] || this === timeBox[0]) && e.type === 'input') { state.fromTrain = false; }
 			if (this === dateBox[0] || this === timeBox[0]) { splitBoth(this, /paste/i.test((e.originalEvent || {}).inputType)); }
 			const modeChanged = this.name === `${NS}_mode` || this.name === `${NS}_preset`;
 			// własne 1 / 2: pierwszy wybór bierze zaznaczone teraz ikony, a każda zmiana ikon od razu się zapamiętuje
@@ -567,8 +572,8 @@
 				if (day && !next.landing) { state.ldate = day; state.dateManual = true; }
 				if (next.mode === 'klin') { next = fillTrain(state, next); }
 			}
-			if (!modeChanged && JSON.stringify(next) === JSON.stringify(state.s)) { return; }   // samo wyjście z pola: nie odświeżaj, bo przepadłoby kliknięcie w atak
-			state.s = next; storageSet('ustawienia', state.s);
+			if (!modeChanged && JSON.stringify(next) === state.last) { return; }   // samo wyjście z pola: nie odświeżaj, bo przepadłoby kliknięcie w atak
+			state.s = next; state.last = JSON.stringify(next); storageSet('ustawienia', state.s);
 			$(`#${NS}_reservebox`).toggle(reserveShown(state.s));
 			const kinds = escortKinds(state.s);
 			$(`#${NS} .${NS}_escrow`).each(function () { $(this).toggle(kinds[this.dataset.kind]); });
@@ -616,12 +621,12 @@
 			if (!t) { setInfo($(`#${NS}_incomings`).val().trim() ? tx('nie znalazłem ataków na tę wioskę', 'no attacks on this village found') : ''); return; }
 			const [d, tm] = splitLanding(t);
 			$(`#${NS}_ldate`).val(d); $(`#${NS}_ltime`).val(noZeroMs(tm));
-			state.ldate = d; state.dateManual = true;
+			state.ldate = d; state.dateManual = true; state.fromTrain = false;
 			setInfo(found.kareta ? TRAIN_INFO : tx('bez karety – ostatni atak', 'no noble train – last attack'));
-			state.s = read(); storageSet('ustawienia', state.s);
+			save();
 			draw(state);
 		};
-		$('#' + NS).on('input', `#${NS}_ltime, #${NS}_ldate`, () => setInfo(''));
+		$('#' + NS).on('input', `#${NS}_ltime, #${NS}_ldate`, () => { setInfo(''); });
 		$('#' + NS).on('click', `#${NS}_pastelink`, function (e) {
 			e.preventDefault();
 			$(this).hide();
@@ -632,13 +637,13 @@
 			e.preventDefault();
 			const [d, tm] = splitLanding(String($(this).data('time')));
 			$(`#${NS}_ldate`).val(d); $(`#${NS}_ltime`).val(noZeroMs(tm));
-			state.ldate = d; state.dateManual = true;
+			state.ldate = d; state.dateManual = true; state.fromTrain = false;
 			setInfo(String($(this).data('info') || ''));
-			state.s = read(); storageSet('ustawienia', state.s);
+			save();
 			draw(state);
 		});
 		$('#' + NS).on('change', `#${NS}_group`, async () => {
-			state.s = read(); storageSet('ustawienia', state.s);
+			save();
 			// liczy się tylko ostatnio wybrana grupa; dopóki się nie wczyta, zamiast listy jest komunikat
 			const group = state.s.group, request = state.request = (state.request || 0) + 1, failed = tx('nie udało się wczytać wojsk.', 'could not load the troops.');
 			state.message = `<p>${tx('Wczytuję wojska z grupy…', 'Loading troops of the group…')}</p>`;
@@ -663,8 +668,11 @@
 		// lewy albo środkowy przycisk myszy
 		$('#' + NS).on('click auxclick', `.${NS}_go`, function (e) {
 			if (e.type === 'auxclick' && e.button !== 1) { return; }
+			if (state.fromTrain) { state.fromTrain = false; save(); }   // rozkaz już kliknięty: przy powrocie ma być ta sama godzina
 			markOpened(state, Number($(this).data('id')));
 		});
+		const start = read();   // punkt odniesienia: samo wejście do okienka i wyjście niczego nie odświeża
+		state.last = JSON.stringify(start); state.s = Object.assign({}, state.s, { landing: start.landing });
 		draw(state);
 		startClock(state);
 	}
@@ -786,8 +794,10 @@
 		if (!target) { notify(`${NAME}: ${tx(`otwórz stronę informacji o wiosce celu albo okno swojej wioski i uruchom skrypt ponownie.`, `open the info page of the target village or the overview of your own village and run the script again.`)}`, 'ErrorMessage'); return; }
 		const saved = loadSettings();
 		// gdy zapamiętana grupa się nie wczyta (np. już jej nie ma), wróć do wszystkich wiosek
-		const villagesOf = group => loadVillages(group).catch(ex => { if (group === '0') { throw ex; } saved.group = '0'; return loadVillages('0'); });
+		let groupLost = false;
+		const villagesOf = group => loadVillages(group).catch(ex => { if (group === '0') { throw ex; } saved.group = '0'; groupLost = true; return loadVillages('0'); });
 		const [speeds, data] = await Promise.all([unitSpeeds(), villagesOf(String(saved.group))]);
+		if (groupLost) { notify(`${NAME}: ${tx('nie udało się wczytać zapamiętanej grupy – pokazuję wszystkie wioski.', 'could not load the saved group – showing all villages.')}`); }
 		// kareta na własną wioskę: od razu Klin z gotową godziną (na cudzej wiosce mogą to być własne ataki, więc trybu nie zmieniamy)
 		const owner = ($('#content_value a[href*="screen=info_player"]').first().attr('href') || '').match(/[?&]id=(\d+)/);
 		const own = target.own || (owner && owner[1] === String(game_data.player.id));
@@ -800,7 +810,7 @@
 	if (Date.now() - (window[NS + '_lastRun'] || 0) < 500) { return; } // gra potrafi wykonać skrót dwa razy naraz
 	window[NS + '_lastRun'] = Date.now();
 	main().catch(ex => {
-		notify(NAME + ': ' + (typeof ex === 'string' ? ex : tx('błąd', 'error') + ' – ' + (ex && ex.message ? ex.message : ex)), 'ErrorMessage');
+		notify(NAME + ': ' + (typeof ex === 'string' ? ex : ex && ex.message ? tx('błąd', 'error') + ' – ' + ex.message : tx('gra nie odpowiedziała – uruchom skrypt ponownie.', 'the game did not respond – run the script again.')), 'ErrorMessage');
 		console.error(NAME, ex);
 	});
 })();

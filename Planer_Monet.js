@@ -1,5 +1,5 @@
 /*
- * Planer Monet v1.9.4
+ * Planer Monet v1.9.7
  * Autor: Mavionis
  *
  * Przegląd > Budynki: uruchom skrypt. (Na innym ekranie przenosi do Przeglądu > Budynki ze wszystkimi wioskami.)
@@ -20,7 +20,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer Monet', 'Coin Planner (Planer Monet)');
-	const VERSION = 'v1.9.4';
+	const VERSION = 'v1.9.7';
 	const NS = 'PlanerMonet';
 	const PALACE_REQ = { main: 20, smith: 20, market: 10 };
 	const REQ_NAMES = tx({ main: 'Ratusz', smith: 'Kuźnia', market: 'Rynek' }, { main: 'Headquarters', smith: 'Smithy', market: 'Market' });
@@ -66,14 +66,20 @@
 	}
 
 	// „500|500 501|502” → współrzędne; działa też numer z końca nazwy („7”, „101-106”) albo cała nazwa
-	function nameMatcher(text) {
+	function nameMatcher(text, villages) {
 		const coords = new Set();
 		const rest = String(text || '').replace(/\b(\d{1,3})\s*\|\s*(\d{1,3})\b/g, (m, x, y) => { coords.add(`${Number(x)}|${Number(y)}`); return ','; });
-		const parts = rest.split(/[,;\n]+/).map(p => p.trim()).filter(Boolean);
+		// „7 12 101-106 Wioska 020”: numery można rozdzielić też spacją, chyba że tak nazywa się wioska
+		const isName = p => villages.some(v => v.name.toLowerCase() === p.toLowerCase());
+		const parts = rest.split(/[,;\n]+/).map(p => p.trim()).filter(Boolean).flatMap(p => {
+			const m = !isName(p) && p.replace(/(\d)\s*[-–]\s*(?=\d)/g, '$1-').match(/^((?:\d+(?:-\d+)?(?:\s+|$))+)(.*)$/);
+			return m ? m[1].trim().split(/\s+/).concat(m[2].trim() || []) : [p];
+		});
 		const ranges = [], names = [];
 		parts.forEach(p => {
 			const m = p.match(/^(\d+)\s*[-–]\s*(\d+)$/);
-			if (m) { ranges.push([Number(m[1]), Number(m[2])].sort((a, b) => a - b)); }
+			if (isName(p)) { names.push(p.toLowerCase()); }
+			else if (m) { ranges.push([Number(m[1]), Number(m[2])].sort((a, b) => a - b)); }
 			else if (/^\d+$/.test(p)) { ranges.push([Number(p), Number(p)]); }
 			else { names.push(p.toLowerCase()); }
 		});
@@ -128,150 +134,176 @@
 	// ile surowców mieszczą razem wioski grupy – im więcej, tym lepsza flaga się tu przyda
 	const groupStorage = g => [g.palace, ...g.senders.map(x => x.v)].reduce((t, v) => t + storageCap(v.storage), 0);
 
-	// Wybiera jak najmniej Pałaców tak, żeby każda wioska miała któryś w zasięgu „limit”.
-	function choosePalaces(villages, palaces, limit) {
-		const covers = palaces.map(p => villages.map((v, i) => (dist(v, p) <= limit + 1e-9 ? i : -1)).filter(i => i >= 0));
-		const near = villages.map(() => []);
-		covers.forEach((list, p) => list.forEach(i => near[i].push(p)));
-		const count = villages.map(() => 0), weight = villages.map(() => 1), moved = palaces.map(() => 0);
-		const used = new Set();
-		let left = villages.length;
-		const add = p => { used.add(p); covers[p].forEach(i => { if (!count[i]++) { left--; } }); };
-		const remove = p => { used.delete(p); covers[p].forEach(i => { if (!--count[i]) { left++; } }); };
-		const gain = p => covers[p].reduce((t, i) => t + (count[i] ? 0 : weight[i]), 0);
-		const loss = p => covers[p].reduce((t, i) => t + (count[i] === 1 ? weight[i] : 0), 0);
-		const top = (list, score) => list.reduce((b, p) => { const x = score(p); return !b || x > b.x || (x === b.x && moved[p] < moved[b.p]) ? { p, x } : b; }, null);
-		// start: po kolei Pałac, który obejmuje najwięcej jeszcze nieobjętych wiosek
-		while (left) {
-			const b = top(palaces.map((_, p) => p).filter(p => !used.has(p)), gain);
-			if (!b || !b.x) { break; }
-			add(b.p);
-		}
-		let best = { set: [...used], left };
-		const tries = Math.round(10000 * Math.min(1, 600 / villages.length));
-		// ulepszanie: zdejmij najmniej potrzebny Pałac i dołóż inny tam, gdzie brakuje; wioski, które często zostają bez Pałacu, ważą więcej
-		for (let step = 1; step <= tries && used.size > 1; step++) {
-			if (left < best.left || (left === best.left && used.size < best.set.length)) { best = { set: [...used], left }; }
-			if (!left) { const b = top([...used], p => -loss(p)); remove(b.p); moved[b.p] = step; continue; }
-			const out = top([...used], p => -loss(p));
-			remove(out.p); moved[out.p] = step;
-			const open = count.map((c, i) => i).filter(i => !count[i]);
-			const i = open[Math.floor(pseudo(step) * open.length)];
-			const b = top(near[i].filter(p => p !== out.p && !used.has(p)), gain) || out;
-			add(b.p); moved[b.p] = step;
-			count.forEach((c, k) => { if (!c) { weight[k]++; } });
-		}
-		if (left < best.left || (left === best.left && used.size < best.set.length)) { best = { set: [...used], left }; }
-		return best.set.map(p => palaces[p]);
-	}
-
-	// liczby „losowe”, ale zawsze te same – ten sam układ wiosek daje ten sam plan
-	const pseudo = n => { const x = Math.abs(Math.sin(n) * 1e4); return x - Math.floor(x); };
-	// Suma tras kupców przy danych Pałacach; trasa ponad limit liczy się jak bardzo długa, więc takich planów unikamy
+	// ---------- Wybór Pałaców ----------
+	// Pałace i wioski to tu numery na listach; cost[p][v] = trasa z wioski v do Pałacu p.
+	// Trasa ponad limit liczy się jak bardzo długa (OVER), więc takich zestawów unikamy.
 	const OVER = 1e6;
-	const totalRoute = (villages, chosen, limit) => villages.reduce((t, v) => {
-		const d = Math.min(...chosen.map(p => dist(v, p)));
-		return t + (d > limit + 1e-9 ? OVER + d : d);
-	}, 0);
-	// Zamienia po jednym Pałacu, dopóki trasy razem się skracają (liczba Pałaców zostaje ta sama)
-	function shortenRoutes(villages, palaces, start, limit) {
-		const cost = palaces.map(p => villages.map(v => { const d = dist(v, p); return d > limit + 1e-9 ? OVER + d : d; }));
-		const set = start.map(p => palaces.indexOf(p));
-		for (let step = 0; step < 300; step++) {
-			// dla każdej wioski: jej Pałac i drugi najbliższy (gdyby ten pierwszy zniknął)
-			const first = [], second = [], owner = [];
-			villages.forEach((_, i) => {
-				let a = Infinity, b = Infinity, o = 0;
-				set.forEach((p, k) => { const c = cost[p][i]; if (c < a) { b = a; a = c; o = k; } else if (c < b) { b = c; } });
-				first.push(a); second.push(b); owner.push(o);
+	// liczby „losowe”, ale zawsze te same – ten sam układ wiosek daje ten sam wynik
+	const pseudo = n => {
+		let x = Math.imul(n + 1, 0x9E3779B1);
+		x = Math.imul(x ^ (x >>> 15), 0x85EBCA6B); x = Math.imul(x ^ (x >>> 13), 0xC2B2AE35);
+		return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+	};
+
+	// Jak najmniej Pałaców tak, żeby każda wioska miała któryś w zasięgu
+	function fewestPalaces(cost, size) {
+		const covers = cost.map(row => { const list = []; row.forEach((c, v) => { if (c < OVER) { list.push(v); } }); return list; });
+		const near = Array.from({ length: size }, () => []);
+		covers.forEach((list, p) => list.forEach(v => near[v].push(p)));
+		const count = new Int32Array(size), weight = new Float64Array(size).fill(1), moved = new Int32Array(cost.length);
+		// gain[p]: ile (ważonych) wiosek bez Pałacu obejmie p; loss[p]: ile zostałoby bez Pałacu, gdyby p zdjąć
+		const gain = Float64Array.from(covers, list => list.length), loss = new Float64Array(cost.length);
+		const used = new Set(), open = new Set(Array.from({ length: size }, (_, v) => v));
+		const only = v => near[v].find(p => used.has(p));
+		const add = p => {
+			covers[p].forEach(v => {
+				if (count[v] === 0) { open.delete(v); near[v].forEach(q => { gain[q] -= weight[v]; }); loss[p] += weight[v]; }
+				else if (count[v] === 1) { loss[only(v)] -= weight[v]; }
+				count[v]++;
 			});
-			let best = { gain: 1e-6 };
-			palaces.forEach((_, q) => {
-				if (set.includes(q)) { return; }
-				const loss = set.map(() => 0);
-				let gain = 0;
-				villages.forEach((__, i) => {
-					const c = cost[q][i];
-					if (c < first[i]) { gain += first[i] - c; } else { loss[owner[i]] += Math.min(second[i], c) - first[i]; }
+			used.add(p);
+		};
+		const remove = p => {
+			used.delete(p); loss[p] = 0;
+			covers[p].forEach(v => {
+				count[v]--;
+				if (count[v] === 0) { open.add(v); near[v].forEach(q => { gain[q] += weight[v]; }); }
+				else if (count[v] === 1) { loss[only(v)] += weight[v]; }
+			});
+		};
+		// najlepszy z listy; przy remisie ten, którego najdawniej ruszano
+		const top = (list, score) => { let b = -1; list.forEach(p => { if (b < 0 || score(p) > score(b) || (score(p) === score(b) && moved[p] < moved[b])) { b = p; } }); return b; };
+		// start: po kolei Pałac, który obejmuje najwięcej jeszcze nieobjętych wiosek
+		while (open.size) { add(top(cost.map((_, p) => p).filter(p => !used.has(p)), p => gain[p])); }
+		let best = [...used];
+		// ulepszanie: zdejmij najmniej potrzebny Pałac i dołóż inny tam, gdzie brakuje; wioski, które często zostają bez Pałacu, ważą więcej
+		for (let step = 1; step <= 12000 && used.size > 1; step++) {
+			if (!open.size) {
+				if (used.size < best.length) { best = [...used]; }
+				const p = top(used, q => -loss[q]); remove(p); moved[p] = step; continue;
+			}
+			const out = top(used, q => -loss[q]);
+			remove(out); moved[out] = step;
+			const free = [...open].sort((x, y) => x - y), v = free[Math.floor(pseudo(step) * free.length)];
+			const other = near[v].filter(q => q !== out && !used.has(q)), p = other.length ? top(other, q => gain[q]) : out;
+			add(p); moved[p] = step;
+			open.forEach(u => { weight[u]++; near[u].forEach(q => { gain[q]++; }); });
+		}
+		return !open.size && used.size < best.length ? [...used] : best;
+	}
+
+	// Najkrótsze trasy razem przy podanej liczbie Pałaców; first = zestaw na start (może być niepełny)
+	function shortestRoutes(cost, size, count, first, between) {
+		const all = cost.map((_, p) => p);
+		// dokłada po jednym Pałacu tam, gdzie najbardziej skraca trasy
+		const fill = start => {
+			const set = start.slice(), near = new Float64Array(size).fill(Infinity);
+			const take = p => { for (let v = 0; v < size; v++) { if (cost[p][v] < near[v]) { near[v] = cost[p][v]; } } };
+			set.forEach(take);
+			while (set.length < count) {
+				let q = -1, least = Infinity;
+				all.forEach(p => {
+					if (set.includes(p)) { return; }
+					let sum = 0;
+					for (let v = 0; v < size; v++) { sum += Math.min(near[v], cost[p][v]); }
+					if (sum < least - 1e-9) { least = sum; q = p; }
 				});
-				const out = loss.indexOf(Math.min(...loss));
-				if (gain - loss[out] > best.gain) { best = { gain: gain - loss[out], out, q }; }
-			});
-			if (best.q === undefined) { break; }
-			set[best.out] = best.q;
+				set.push(q); take(q);
+			}
+			return set;
+		};
+		// zamienia po jednym Pałacu, dopóki trasy razem się skracają
+		const improve = start => {
+			const set = start.slice(), a = new Float64Array(size), b = new Float64Array(size), owner = new Int32Array(size), loss = new Float64Array(count);
+			for (;;) {
+				// dla każdej wioski: trasa do jej Pałacu (a) i do drugiego najbliższego (b), gdyby ten pierwszy zniknął
+				a.fill(Infinity); b.fill(Infinity);
+				set.forEach((p, k) => { const row = cost[p]; for (let v = 0; v < size; v++) { const c = row[v]; if (c < a[v]) { b[v] = a[v]; a[v] = c; owner[v] = k; } else if (c < b[v]) { b[v] = c; } } });
+				let saved = 1e-6, out = -1, into = -1;
+				const taken = new Set(set);
+				all.forEach(q => {
+					if (taken.has(q)) { return; }
+					const row = cost[q];
+					let gain = 0;
+					loss.fill(0);
+					for (let v = 0; v < size; v++) { const c = row[v]; if (c < a[v]) { gain += a[v] - c; } else { loss[owner[v]] += (c < b[v] ? c : b[v]) - a[v]; } }
+					for (let k = 0; k < count; k++) { if (gain - loss[k] > saved) { saved = gain - loss[k]; out = k; into = q; } }
+				});
+				if (out < 0) { return { set, sum: a.reduce((t, d) => t + d, 0) }; }
+				set[out] = into;
+			}
+		};
+		if (count >= all.length) { return all; }
+		// kilka różnych początków, wygrywa najlepszy
+		const effort = Math.min(1, 3e5 / (size * all.length)) * Math.min(1, 60 / count);
+		let best = improve(fill(first));
+		const compare = start => { const next = improve(start); if (next.sum < best.sum - 1e-6) { best = next; } };
+		for (let i = 1; i <= Math.max(1, Math.round(8 * effort)); i++) {
+			compare(i % 2 ? all.slice().sort((x, y) => pseudo(i * 7919 + x) - pseudo(i * 7919 + y)).slice(0, count) : fill([Math.floor(pseudo(i) * all.length)]));
 		}
-		return set.map(p => palaces[p]);
-	}
-	const shuffled = (list, seed) => list.map((p, i) => ({ p, k: pseudo(seed * 1000 + i) })).sort((a, b) => a.k - b.k).map(x => x.p);
-	// Dokłada po jednym Pałacu tam, gdzie najbardziej skraca trasy
-	function addPalaces(villages, palaces, start, count, limit) {
-		const chosen = start.slice();
-		while (chosen.length < Math.min(count, palaces.length)) {
-			const near = villages.map(v => Math.min(Infinity, ...chosen.map(p => dist(v, p))));
-			let best = null;
-			palaces.forEach(p => {
-				if (chosen.includes(p)) { return; }
-				const sum = villages.reduce((t, v, i) => { const d = Math.min(near[i], dist(v, p)); return t + (d > limit + 1e-9 ? OVER + d : d); }, 0);
-				if (!best || sum < best.sum - 1e-9) { best = { p, sum }; }
+		// najlepszy zestaw jeszcze wiele razy „potrząśnij”: wymień 2–4 sąsiednie Pałace na inne z okolicy i popraw od nowa
+		const lists = [], nearby = p => lists[p] || (lists[p] = all.slice().sort((x, y) => between(x, p) - between(y, p) || x - y));
+		for (let i = 1; i <= Math.round(150 * effort); i++) {
+			const set = best.set.slice(), centre = set[Math.floor(pseudo(i + 500) * count)];
+			nearby(centre).filter(p => set.includes(p)).slice(0, 2 + i % 3).forEach((p, n) => {
+				const free = nearby(p).filter(q => !set.includes(q)).slice(0, 12);
+				if (free.length) { set[set.indexOf(p)] = free[Math.floor(pseudo(i * 7 + n + 900) * free.length)]; }
 			});
-			chosen.push(best.p);
+			compare(set);
 		}
-		return chosen;
+		return best.set;
 	}
 
+	// Co da dołożenie Pałacu w wiosce c: średnia trasa i ile wiosek będzie tam wysyłać.
+	// routes = wioski wysyłające: { v, d: trasa teraz (Infinity = za daleko), to: id Pałacu }
+	function withPalace(routes, c, far) {
+		let sum = 0, senders = 0, takes = 0;
+		routes.forEach(r => {
+			if (r.v.id === c.id) { return; }
+			const d = dist(r.v, c);
+			if (r.d === Infinity && d > far + 1e-9) { return; }   // nadal za daleko
+			if (d < r.d - 1e-9 || (Math.abs(d - r.d) < 1e-9 && c.id < r.to)) { takes++; }
+			sum += Math.min(d, r.d); senders++;
+		});
+		return { avg: senders ? sum / senders : 0, takes };
+	}
 	// Najlepsze miejsca na nowy Pałac: najpierw te, dzięki którym najmniej wiosek zostaje za daleko (outside), potem najkrótsze trasy
-	function newPalacePlaces(outside, active, palaces, far, worthIt = () => true) {
-		const everyone = active.concat(outside);
-		return everyone.filter(v => !v.palace && !v.queuedPalace && !palaces.includes(v)).map(c => {
-			const still = outside.filter(v => v !== c && dist(v, c) > far + 1e-9);
-			const after = assign(everyone.filter(v => !still.includes(v)), palaces.concat(c));
+	function newPalacePlaces(routes, outside, active, palaces, far, worthIt = () => true) {
+		const all = routes.concat(outside.map(v => ({ v, d: Infinity, to: Infinity })));
+		return active.concat(outside).filter(v => !v.palace && !v.queuedPalace && !palaces.includes(v)).map(c => {
 			const missing = Object.keys(PALACE_REQ).filter(k => c[k] < PALACE_REQ[k]).map(k => `${REQ_NAMES[k]} ${c[k]}/${PALACE_REQ[k]}`);
-			return { c, after, left: still.length, takes: after.groups.find(x => x.palace.id === c.id).senders.length, missing };
+			return Object.assign({ c, left: outside.filter(v => v !== c && dist(v, c) > far + 1e-9).length, missing }, withPalace(all, c, far));
 			// miejsce ma sens, gdy ktoś tam wyśle surowce albo gdy sama wioska ma za daleko i bez Pałacu nie bije monet
-		}).filter(x => (x.takes > 0 || !palaces.length || outside.includes(x.c)) && worthIt(x)).sort((a, b) => a.left - b.left || a.after.avg - b.after.avg || b.takes - a.takes).slice(0, 5);
+		}).filter(x => (x.takes > 0 || !palaces.length || outside.includes(x.c)) && worthIt(x)).sort((a, b) => a.left - b.left || a.avg - b.avg || b.takes - a.takes).slice(0, 5);
 	}
 
-	// previous: id Pałaców z ostatniego planu; zostają, jeśli nowy plan nie jest wyraźnie lepszy – przenoszenie flag kosztuje czas
-	function analyse(villages, settings, previous = []) {
-		const s = settings;
-		const skip = nameMatcher(s.skip);
+	function analyse(list, settings) {
+		const s = settings, villages = list.slice().sort((a, b) => a.id - b.id);   // wynik nie zależy od sortowania tabeli
+		const skip = nameMatcher(s.skip, villages);
 		const isPalace = v => v.palace || (s.useQueued && v.queuedPalace);
 		const allPalaces = villages.filter(v => isPalace(v) && !skip(v));
 		if (!allPalaces.length) {   // bez Pałacu nie ma planu, ale jest rada, gdzie zbudować pierwszy
-			return { none: true, palaces: [], ranking: [], candidates: newPalacePlaces(villages.filter(v => !skip(v)), [], [], s.far) };
+			if (villages.some(isPalace)) { return { none: true, allSkipped: true, palaces: [], ranking: [], candidates: [] }; }
+			return { none: true, palaces: [], ranking: [], candidates: newPalacePlaces([], villages.filter(v => !skip(v)), [], [], s.max ? Infinity : s.far) };
 		}
 		const byCount = !!s.max;   // podana liczba Pałaców: odległość nie ogranicza, wszystkie wioski biorą udział
 		// wioski dalej niż s.far pól od każdego Pałacu nie biorą udziału (np. osobna wyspa)
 		const tooFar = byCount ? [] : villages.filter(v => !skip(v) && !isPalace(v) && Math.min(...allPalaces.map(p => dist(v, p))) > s.far + 1e-9);
 		const active = villages.filter(v => !skip(v) && !tooFar.includes(v));
-		const old = previous.map(id => allPalaces.find(p => p.id === id)).filter(Boolean);
-		let palaces;
-		if (byCount) {
-			// tyle Pałaców, ile podano, i wszystkie trasy razem jak najkrótsze
-			const starts = [[]];
-			for (let i = 1; i <= Math.min(12, Math.floor(60000 / active.length / Math.max(20, s.max))); i++) { starts.push([allPalaces[Math.floor(pseudo(i) * allPalaces.length)]]); }
-			palaces = starts.map((first, i) => {
-				const start = i % 2 ? shuffled(allPalaces, i).slice(0, s.max) : addPalaces(active, allPalaces, first, s.max, Infinity);
-				const list = shortenRoutes(active, allPalaces, start, Infinity);
-				return { list, sum: totalRoute(active, list, Infinity) };
-			}).reduce((a, b) => (b.sum < a.sum - 1e-6 ? b : a)).list;
-			if (old.length === palaces.length && totalRoute(active, old, Infinity) <= 1.05 * totalRoute(active, palaces, Infinity)) { palaces = old; }
-		} else {
-			// jak najmniej Pałaców przy zadanej odległości, a przy tej samej liczbie jak najkrótsze trasy razem
-			palaces = shortenRoutes(active, allPalaces, choosePalaces(active, allPalaces, s.far), s.far);
-			// poprzedni plan (w razie potrzeby z jednym dołożonym Pałacem) zostaje tylko przy tej samej, najmniejszej liczbie Pałaców
-			const same = !old.length ? null : [old, addPalaces(active, allPalaces, old, old.length + 1, s.far)]
-				.find(list => list.length <= palaces.length && totalRoute(active, list, s.far) <= 1.05 * totalRoute(active, palaces, s.far));
-			if (same) { palaces = same; }
-		}
+		const cost = allPalaces.map(p => Float64Array.from(active, v => { const d = dist(v, p); return !byCount && d > s.far + 1e-9 ? OVER + d : d; }));
+		// liczba podana przez gracza albo najmniejsza, która wystarczy przy zadanej odległości; przy tej liczbie najkrótsze trasy
+		const first = byCount ? [] : fewestPalaces(cost, active.length);
+		const palaces = shortestRoutes(cost, active.length, byCount ? Math.min(s.max, allPalaces.length) : first.length, first, (p, q) => dist(allPalaces[p], allPalaces[q]))
+			.map(p => allPalaces[p]);
 		const resting = allPalaces.filter(p => !palaces.includes(p));
 		const now = assign(active, palaces);
 		const ranking = now.groups.map(g => Object.assign(g, { store: groupStorage(g), far: g.senders.reduce((m, x) => Math.max(m, x.d), 0) }))
 			.sort((a, b) => b.store - a.store || b.senders.length - a.senders.length || a.palace.id - b.palace.id);
 		// gdzie nowy Pałac: miejsca, które pomogą wioskom „za daleko”, albo o ponad 5% lepsze niż każdy wolny Pałac
-		const bestResting = Math.min(Infinity, ...resting.map(p => assign(active, palaces.concat(p)).avg));
-		const candidates = newPalacePlaces(tooFar, active, palaces, s.far, x => x.left < tooFar.length || x.after.avg < bestResting * 0.95);
-		return { active, skipped: villages.filter(skip).length, tooFar, palaces, resting, now, ranking, candidates };
+		const routes = now.groups.flatMap(g => g.senders.map(x => ({ v: x.v, d: x.d, to: g.palace.id })));
+		const bestResting = Math.min(Infinity, ...resting.map(p => withPalace(routes, p, s.far).avg));
+		const candidates = newPalacePlaces(routes, tooFar, active, palaces, s.far, x => x.left < tooFar.length || x.avg < bestResting * 0.95);
+		return { active, tooFar, palaces, resting, now, ranking, candidates };
 	}
 
 	// ---------- Panel ----------
@@ -311,8 +343,7 @@
 			};
 			storageSet('ustawienia', cur);
 			try { 
-				plan = analyse(villages, Object.assign({}, cur, { max: byMax() ? max : null }), [].concat(storageGet('plan') || []));
-				if (!plan.none) { storageSet('plan', plan.palaces.map(p => p.id)); }
+				plan = analyse(villages, Object.assign({}, cur, { max: byMax() ? max : null }));
 				$(`#${NS}_out`).html(results(plan, cur));
 			}
 			catch (ex) { $(`#${NS}_out`).html(`<p style="color:#b00"><b>${esc(typeof ex === 'string' ? ex : tx('Błąd obliczeń.', 'Calculation error.'))}</b></p>`); if (typeof ex !== 'string') { console.error(NAME, ex); } }
@@ -355,7 +386,8 @@
 			clearTimeout(timer);
 			timer = setTimeout(redraw, 400); // licz dopiero, gdy gracz skończy pisać
 		});
-		$(`#${NS}_max`).on('change', function () { $(this).val(max || ''); });
+		$(`#${NS}_max`).on('focusout', function () { $(this).val(max || ''); });
+		$(`#${NS}_bonus`).on('focusout', function () { $(this).val(Math.max(1, parseInt($(this).val(), 10) || DEFAULTS.bonusMin)); });
 		// po wyjściu z okienek pokaż to, dla czego naprawdę liczony jest plan (puste pole, 90 min → 1 h 30 min);
 		// przejście między godzinami a minutami niczego nie poprawia, bo gracz jeszcze wpisuje czas
 		$(`#${NS}_far, #${NS}_h, #${NS}_min`).on('focusout', function (e) {
@@ -408,16 +440,16 @@
 		}).join('');
 		const places = `<table class="vis" style="margin-top:4px">
 			<tr><th>${tx('Wioska', 'Village')}</th><th>${tx('Wyśle tu wiosek', 'Villages sending here')}</th><th>${tx('Średnia trasa', 'Average route')}</th><th>${tx('Wymagania', 'Requirements')}</th></tr>
-			${a.candidates.map(x => `<tr><td><b>${esc(x.c.name)}</b> <small>${x.c.x}|${x.c.y}</small></td><td class="num">${x.takes}</td><td class="num">${withTime(x.after.avg)}</td>
+			${a.candidates.map(x => `<tr><td><b>${esc(x.c.name)}</b> <small>${x.c.x}|${x.c.y}</small></td><td class="num">${x.takes}</td><td class="num">${withTime(x.avg)}</td>
 				<td>${x.missing.length ? `<span style="color:#b00">${x.missing.join(', ')}</span>` : `<span style="color:#060">${tx('spełnia', 'met')}</span>`}</td></tr>`).join('')}</table>`;
 		if (a.none) {
-			return `<p style="margin:8px 0 4px 0">${tx('Nie masz jeszcze Pałacu.', 'You have no Academy yet.')}</p>${a.candidates.length ? `<b>${PLACES_TITLE}</b>${places}` : ''}`;
+			return `<p style="margin:8px 0 4px 0">${a.allSkipped ? tx('Wszystkie wioski z Pałacem są pominięte.', 'All villages with an Academy are skipped.') : tx('Nie masz jeszcze Pałacu.', 'You have no Academy yet.')}</p>${a.candidates.length ? `<b>${PLACES_TITLE}</b>${places}` : ''}`;
 		}
 		const L = a.now.longest;
 		return `
 			<p style="margin:8px 0 4px 0">${tx('Bij monety w', 'Mint coins in')} <b>${a.palaces.length}</b> ${tx(a.palaces.length === 1 ? 'Pałacu' : 'Pałacach', palacesWord(a.palaces.length))}${a.resting.length ? `, ${a.resting.length === 1 ? tx('pozostały Pałac tylko wysyła surowce', 'the other Academy only sends resources') : tx('pozostałe Pałace tylko wysyłają surowce', 'the other Academies only send resources')}` : ''}.
 				${L ? `${tx('Trasa', 'Route')}: ${tx('średnio', 'average')} <b>${withFields(a.now.avg)}</b>, ${tx('najdłużej', 'longest')} <b>${withFields(L.d)}</b> <small>(${esc(L.v.name)} → ${esc(L.p.name)})</small>.` : ''}
-				${a.tooFar.length ? `<br>${tx('Za daleko, pomijam', 'Too far, left out')}: <small>${a.tooFar.map(v => esc(v.name)).join(', ')}</small>` : ''}</p>
+				${a.tooFar.length ? `<br>${tx('Za daleko, pomijam', 'Too far, left out')}: <small>${a.tooFar.map(v => v.name).sort((x, y) => x.localeCompare(y, undefined, { numeric: true })).map(esc).join(', ')}</small>` : ''}</p>
 			<p style="margin:0 0 4px 0"><a href="#" id="${NS}_bb"><b>[${tx('skopiuj cały plan w BB', 'copy the whole plan as BB code')}]</b></a> ${copyLink(a.ranking.map(g => g.palace), tx('współrzędne Pałaców', 'Academy coordinates'))}</p>
 			<div id="${NS}_copybox" style="display:none;margin:2px 0 4px 0"><textarea rows="4" readonly style="width:98%"></textarea><br><small>${tx('Skopiowane do schowka (jeśli przeglądarka pozwoliła).', 'Copied to the clipboard (if the browser allowed it).')}</small></div>
 			<div style="overflow-x:auto"><table class="vis" style="width:100%">
