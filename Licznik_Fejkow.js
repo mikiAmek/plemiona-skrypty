@@ -70,7 +70,8 @@
 			d = Number(dm[1]); mo = Number(dm[2]) - 1;
 			if (dm[3]) { y = Number(dm[3]) % 100 + 2000; } else if (mo < n.getUTCMonth() - 6) { y++; } // np. 02.01. widziane w grudniu
 		} else if (TOMORROW && text.toLowerCase().includes(TOMORROW)) { d += 1; }
-		return Date.UTC(y, mo, d, Number(m[1]), Number(m[2]), Number(m[3]));
+		const t = Date.UTC(y, mo, d, Number(m[1]), Number(m[2]), Number(m[3]));
+		return !dm && t < now - 60000 ? t + DAY : t;   // atak w drodze nie mógł już dotrzeć, więc to jutro
 	}
 
 	const coordsOf = text => {
@@ -159,7 +160,7 @@
 			const t = Math.max(sentTime(c, speeds, now) ?? now, before.has(c.id) ? 0 : Math.min(log.at, now));   // nieznany cel: liczy się od dziś
 			if (t >= log.from) { log.seen[c.id] = [t, siegeOf(c), totalOf(c)]; }
 		});
-		if (full) { log.ids = attacks.map(c => c.id); log.at = loaded; log.skip = log.skip.filter(id => flying.has(String(id))); }
+		if (full && loaded >= log.at) { log.ids = attacks.map(c => c.id); log.at = loaded; log.skip = log.skip.filter(id => flying.has(String(id))); }
 		for (const [id, e] of Object.entries(log.seen)) {
 			if (now - timeOf(e) <= KEEP_DAYS * DAY || flying.has(id) || !full) { continue; }
 			if (isFake(e, s)) { const k = dayKey(timeOf(e)); log.days[k] = (log.days[k] || 0) + 1; }
@@ -196,7 +197,7 @@
 			#${NS} .warn{color:#b00000}
 			#${NS} input{width:36px;text-align:center;vertical-align:middle;box-sizing:border-box}
 			#${NS} input.w{width:52px}
-			#${NS} input.bad{border:2px solid #b00000}
+			#${NS} input.bad{border:2px solid #b00000;outline-color:#b00000}
 			#${NS} .nw{white-space:nowrap}
 			#${NS} .ln{margin-bottom:6px}
 			#${NS} .links a{margin-right:16px}
@@ -274,7 +275,7 @@
 				ev.preventDefault();
 				// w wybranej grupie albo na dawno otwartej stronie nie widać wszystkich ataków, więc wtedy patrzymy też na godzinę wysłania
 				const clicked = serverNow(), blind = partial || performance.now() > 60000;
-				const empty = { seen: {}, days: {}, since: clicked, ids: log.ids, at: log.at, from: blind ? clicked : 0, skip: log.skip.concat(attacks.map(c => c.id)) };
+				const empty = { seen: {}, days: {}, since: clicked, ids: log.ids, at: log.at, from: blind ? clicked : 0, skip: [...new Set(log.skip.concat(log.ids, Object.keys(log.seen).map(Number), attacks.map(c => c.id)))] };
 				if (!storageSet('log', empty)) { $(`#${NS}_ask`).text(tx('Nie udało się: przeglądarka nie zapisuje danych.', 'It did not work: the browser does not save data.')); return; }
 				Object.assign(log, empty);
 				$(`#${NS}_ask`).text(tx('Licznik wyzerowany.', 'The counter has been reset.'));
