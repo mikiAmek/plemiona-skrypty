@@ -1,5 +1,5 @@
 /*
- * Kupiecki Szlak v3.4.3
+ * Kupiecki Szlak v3.4.4
  * Autor: Mavionis
  *
  * KROK 1 – Przeglądy > Produkcja: uruchom skrypt, ustaw i kliknij „Opracuj plan”.
@@ -31,7 +31,7 @@
 	}
 
 	const NAME = tx('Kupiecki Szlak', 'Merchant Route (Kupiecki Szlak)');
-	const VERSION = 'v3.4.3';
+	const VERSION = 'v3.4.4';
 	const NS = 'Zbieracz_Surowcow'; // wewnętrzny klucz zapisu – bez zmian, żeby ustawienia graczy się nie skasowały
 	const MERCHANT_CAPACITY = 1000;
 	const PLAN_TTL = 30 * 60 * 1000;
@@ -611,7 +611,7 @@
 			// „Bez dawców”: wyszarzone pola dawców i wymuszony tryb „rozdziel”
 			const off = !s.useDonors;
 			$(`#${NS} tr.${NS}_donorRow`).toggle(!off);
-			$('#' + NS + '_donorMatch').toggle(s.donorByStorage && s.donorByPoints);   // „i / lub” ma sens dopiero przy dwóch warunkach
+			$('#' + NS + '_donorMatch').css('visibility', s.donorByStorage && s.donorByPoints ? 'visible' : 'hidden');   // „i / lub” ma sens dopiero przy dwóch warunkach; miejsce zostaje, żeby pola nie skakały
 			$('#' + NS + '_reserveInfo').text(s.useDonors ? tx('(poza dawcami)', '(not in donors)') : '');
 			// co w „Więcej ustawień” jest inne niż domyślnie, widać też po zwinięciu
 			const changed = [
@@ -645,6 +645,12 @@
 		// cel liczony sam: przy jednej wiosce „do pełna”, przy rozdzielaniu średnia; liczby wpisane ręcznie zostają
 		$(`input[name=${NS}_mode], input[name=${NS}_useDonors]`).on('change', () => {
 			if (fillToMode !== 'manual') { setFillTo(effective(readPanel()).mode === 'single' ? 'full' : 'avg'); }
+		});
+		// wpisanie liczby od razu zaznacza ten warunek dawców
+		[['donorMinCapacity', 'donorByStorage'], ['donorMinPoints', 'donorByPoints']].forEach(([field, box]) => $('#' + NS + '_' + field).on('input', () => $('#' + NS + '_' + box).prop('checked', true)));
+		// wybór wioski z listy od razu włącza „do jednej”
+		$('#' + NS + '_targetId').on('change', function () {
+			if (this.value) { $(`input[name=${NS}_mode][value=single]`).prop('checked', true).trigger('change'); }
 		});
 		$('#' + NS + '_fillAvg').on('click', () => setFillTo('avg'));
 		$('#' + NS + '_fillMax').on('click', () => setFillTo('full'));
