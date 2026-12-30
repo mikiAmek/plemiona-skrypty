@@ -97,7 +97,7 @@
 	// ---------- Ataki z tabeli rozkazów ----------
 	// Komputer: jednostki są w wierszu rozkazu, a ich nazwy w nagłówku tabeli.
 	// Telefon: jednostki są w następnym wierszu, w małej tabelce z obrazkami.
-	const unitNames = cells => cells.map((i, td) => (($(td).find('img').attr('src') || '').match(/unit_(\w+)\./) || [])[1] || '').get();
+	const unitNames = cells => cells.map((i, td) => (($(td).find('img').attr('src') || '').match(/unit_([a-z]+)/) || [])[1] || '').get();   // także „unit_ram@2x.webp” na telefonie
 	function readAttacks(now) {
 		const table = $('#commands_table'), list = [];
 		const header = unitNames(table.find('tr').first().children('th')).filter(Boolean);
@@ -134,14 +134,15 @@
 
 	// ---------- Dziennik ----------
 	// log: { seen: { nr: [czas wysłania, tarany + katapulty, wszystkie jednostki] }, days: { 'RRRR-MM-DD': starsze fejki },
-	//        since: od kiedy liczymy, top i at: najwyższy numer ataku i czas z poprzedniego uruchomienia,
-	//        fromId i from: po wyzerowaniu – pomijaj ataki o tych i niższych numerach oraz wysłane wcześniej }
+	//        since: od kiedy liczymy, ids i at: numery ataków w drodze i czas z poprzedniego uruchomienia,
+	//        skip i from: po wyzerowaniu – pomijaj ataki o tych numerach oraz wysłane wcześniej }
 	// W wersji 1.0 „seen” trzymało sam czas (same fejki) – taki wpis zawsze liczy się jako fejk.
 	const isFake = (e, s) => !Array.isArray(e) || (e[1] >= s.siegeMin && e[1] <= s.siegeMax && e[2] <= s.unitsMax);
 	const timeOf = e => (Array.isArray(e) ? e[0] : e);
 	function loadLog(now) {
 		const raw = storageGet('log'), log = raw && typeof raw === 'object' ? raw : {}, out = { seen: {}, days: {} };
-		for (const k of ['since', 'top', 'at', 'fromId', 'from']) { out[k] = log[k] > 0 ? Number(log[k]) : k === 'since' ? now : 0; }
+		for (const k of ['since', 'at', 'from']) { out[k] = log[k] > 0 ? Number(log[k]) : k === 'since' ? now : 0; }
+		for (const k of ['ids', 'skip']) { out[k] = Array.isArray(log[k]) ? log[k].filter(Number.isInteger) : []; }
 		for (const [id, e] of Object.entries(log.seen || {})) {
 			if (Number(id) > 0 && (Array.isArray(e) ? e.length === 3 && e.every(Number.isFinite) : Number.isFinite(e))) { out.seen[id] = e; }
 		}
@@ -150,23 +151,15 @@
 	}
 	// loaded: kiedy gra wczytała tę stronę; full: widać ataki ze wszystkich wiosek
 	function updateLog(log, attacks, speeds, s, now, loaded, full) {
-		// Numery rozkazów rosną, więc atak o numerze wyższym niż wszystkie poprzednio widziane wysłano po poprzednim uruchomieniu
-		const notBefore = (id, t) => (log.top && id > log.top ? Math.max(t, Math.min(log.at, now)) : t);
-		const list = attacks.map(c => ({ c, id: c.id, t: sentTime(c, speeds, now) })).sort((a, b) => a.id - b.id);
-		list.forEach(a => { if (a.t !== null) { a.t = notBefore(a.id, a.t); } });
-		const known = list.filter(a => a.t !== null).concat(Object.entries(log.seen).map(([id, e]) => ({ id: Number(id), t: timeOf(e) }))).sort((a, b) => a.id - b.id);
-		let next = 0;
-		list.forEach(({ c, id, t }) => {
-			if (log.seen[id] !== undefined || !siegeOf(c) || id <= log.fromId) { return; }
-			if (t === null) {   // nieznany cel: czas szacujemy z rozkazów o najbliższych numerach
-				while (next < known.length && known[next].id < id) { next++; }
-				const lo = known[next - 1], hi = known[next];
-				t = notBefore(id, !hi ? now : !lo ? hi.t : Math.round(lo.t + (hi.t - lo.t) * (id - lo.id) / (hi.id - lo.id)));
-			}
-			if (t >= log.from) { log.seen[id] = [t, siegeOf(c), totalOf(c)]; }
+		// Ataku, którego nie było przy poprzednim uruchomieniu, nie wysłano wcześniej niż wtedy.
+		// Numery rozkazów nie rosną po kolei, więc nic z nich nie wynika.
+		const before = new Set(log.ids), skip = new Set(log.skip), flying = new Set(attacks.map(c => String(c.id)));
+		attacks.forEach(c => {
+			if (log.seen[c.id] !== undefined || !siegeOf(c) || skip.has(c.id)) { return; }
+			const t = Math.max(sentTime(c, speeds, now) ?? now, before.has(c.id) ? 0 : Math.min(log.at, now));   // nieznany cel: liczy się od dziś
+			if (t >= log.from) { log.seen[c.id] = [t, siegeOf(c), totalOf(c)]; }
 		});
-		if (full) { log.top = Math.max(log.top, ...list.slice(-1).map(a => a.id)); log.at = loaded; }
-		const flying = new Set(list.map(a => String(a.id)));
+		if (full) { log.ids = attacks.map(c => c.id); log.at = loaded; log.skip = log.skip.filter(id => flying.has(String(id))); }
 		for (const [id, e] of Object.entries(log.seen)) {
 			if (now - timeOf(e) <= KEEP_DAYS * DAY || flying.has(id) || !full) { continue; }
 			if (isFake(e, s)) { const k = dayKey(timeOf(e)); log.days[k] = (log.days[k] || 0) + 1; }
@@ -281,7 +274,7 @@
 				ev.preventDefault();
 				// w wybranej grupie albo na dawno otwartej stronie nie widać wszystkich ataków, więc wtedy patrzymy też na godzinę wysłania
 				const clicked = serverNow(), blind = partial || performance.now() > 60000;
-				const empty = { seen: {}, days: {}, since: clicked, top: log.top, at: log.at, from: blind ? clicked : 0, fromId: Math.max(log.top, ...attacks.map(c => c.id)) };
+				const empty = { seen: {}, days: {}, since: clicked, ids: log.ids, at: log.at, from: blind ? clicked : 0, skip: log.skip.concat(attacks.map(c => c.id)) };
 				if (!storageSet('log', empty)) { $(`#${NS}_ask`).text(tx('Nie udało się: przeglądarka nie zapisuje danych.', 'It did not work: the browser does not save data.')); return; }
 				Object.assign(log, empty);
 				$(`#${NS}_ask`).text(tx('Licznik wyzerowany.', 'The counter has been reset.'));
