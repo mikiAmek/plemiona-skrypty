@@ -1,5 +1,5 @@
 /*
- * Równe Zbieractwo v2.7.5
+ * Równe Zbieractwo v2.7.6
  * Autor: Mavionis
  *
  * Plac > Zbieractwo masowe: uruchom skrypt. Pojawi się panel z ustawieniami.
@@ -33,7 +33,7 @@
 	}
 
 	const NAME = tx('Równe Zbieractwo', 'Equal Scavenging (Równe Zbieractwo)');
-	const VERSION = 'v2.7.5';
+	const VERSION = 'v2.7.6';
 	const NS = 'RowneZbieractwo';
 	const LATE_MARGIN = 10;             // s od wypełnienia do kliknięcia „Wyślij” (tryb Uzupełnij)
 	const EVEN = 180;                   // o tyle sekund najwyżej różnią się powroty poziomów w jednym zestawie
@@ -54,8 +54,8 @@
 		mode: 'best',      // 'best' – Optymalnie (najwięcej łupu na godzinę); 'time' – Wróć po; 'fill' – Uzupełnij
 		hours: 95 / 60,    // Wróć po: 1:35
 		rangeOn: false,    // Optymalnie: false = bez ograniczeń, true = w zakresie od–do
-		rangeMin: 0,       // zakres czasu powrotu w godzinach (0 = bez ograniczenia z tej strony)
-		rangeMax: 0,
+		rangeMin: 1,       // zakres czasu powrotu w godzinach (0 = bez ograniczenia z tej strony)
+		rangeMax: 3,
 		tolMin: 3          // uzupełnianie: o ile minut później niż już wysłane może wrócić nowy oddział
 	};
 
@@ -584,14 +584,15 @@
 			s.reserve[u] = raw === '' ? 0 : Math.max(0, Math.floor(Number(raw)) || 0);
 		}
 		s.levels = [1, 2, 3, 4].map(i => $(`#${NS}_level_${i}`).is(':checked'));
-		s.mode = $(`input[name=${NS}_mode]:checked`).val() || 'best';
+		const mode = $(`input[name=${NS}_mode]:checked`).val() || 'best';
+		s.rangeOn = mode === 'range';
+		s.mode = s.rangeOn ? 'best' : mode;
 		const hours = parseHours($(`#${NS}_hours`).val());
 		s.hours = hours > 0 ? hours : DEFAULTS.hours;
 		s.hoursValid = hours > 0;
 		// zakres czasu powrotu w trybie Optymalnie (puste pole = bez ograniczenia)
 		s.rangeMin = parseHours($(`#${NS}_rmin`).val());
 		s.rangeMax = parseHours($(`#${NS}_rmax`).val());
-		s.rangeOn = s.rangeMin !== 0 || s.rangeMax !== 0;
 		const tol = Number(String($(`#${NS}_tol`).val() ?? '').replace(',', '.'));
 		s.tolMin = tol >= 0 && tol <= 1440 ? tol : DEFAULTS.tolMin;
 		return s;
@@ -603,7 +604,9 @@
 		const unitCells = draw => units.map(draw).join('');
 		const levelBoxes = [1, 2, 3, 4].map(i =>
 			`<label class="tile"><input type="checkbox" id="${NS}_level_${i}" ${settings.levels[i - 1] ? 'checked' : ''}><b>${i}</b></label>`).join(' ');
-		const modeBox = (value, name) => `<label><input type="radio" name="${NS}_mode" value="${value}" ${settings.mode === value ? 'checked' : ''}> <b>${name}</b></label>`;
+		// „Optymalnie” ma dwie linie: bez ograniczeń (best) i z zakresem czasu (range)
+		const chosen = settings.mode === 'best' && settings.rangeOn ? 'range' : settings.mode;
+		const modeBox = (value, name) => `<label><input type="radio" name="${NS}_mode" value="${value}" ${chosen === value ? 'checked' : ''}> <b>${name}</b></label>`;
 		const timeBox = (id, hours, name) => `<input type="text" id="${NS}_${id}" value="${hours ? fmtHours(hours) : ''}" placeholder="${tx('g:mm', 'h:mm')}" aria-label="${name}" style="width:45px">`;
 
 		// gra ustawia etykietom display:block – w panelu mają być w jednej linii z polem
@@ -663,7 +666,8 @@
 				<table class="vis when">
 					<tr><td class="name">${tx('Poziomy', 'Levels')}</td><td>${levelBoxes}</td></tr>
 					<tr><td class="name" style="vertical-align:top;line-height:26px">${tx('Powrót', 'Return')}</td><td>
-						<div class="mode">${modeBox('best', tx('Optymalnie', 'Best'))} <span style="white-space:nowrap">${tx('od', 'from')} ${timeBox('rmin', settings.rangeOn ? settings.rangeMin : 0, tx('Powrót od', 'Return from'))} ${tx('do', 'to')} ${timeBox('rmax', settings.rangeOn ? settings.rangeMax : 0, tx('Powrót do', 'Return to'))}</span> ${tx('(puste = bez ograniczeń)', '(empty = no limit)')}</div>
+						<div class="mode">${modeBox('best', tx('Optymalnie', 'Best'))} ${tx('bez ograniczeń', 'no limit')}</div>
+						<div class="mode">${modeBox('range', tx('Optymalnie', 'Best'))} <span style="white-space:nowrap">${tx('od', 'from')} ${timeBox('rmin', settings.rangeMin, tx('Powrót od', 'Return from'))} ${tx('do', 'to')} ${timeBox('rmax', settings.rangeMax, tx('Powrót do', 'Return to'))}</span></div>
 						<div class="mode">${modeBox('time', tx('Wróć za', 'Return in'))} ${timeBox('hours', settings.hours, tx('Wróć za', 'Return in'))} ${tx('najpóźniej', 'at the latest')}</div>
 						<div class="mode">${modeBox('fill', tx('Uzupełnij', 'Fill up'))} ${tx('wolne poziomy, powrót najwyżej', 'free levels, return at most')}
 							<span style="white-space:nowrap"><input type="text" id="${NS}_tol" value="${settings.tolMin}" aria-label="${tx('Ile minut później', 'Minutes later')}" style="width:35px"> ${tx('min po już wysłanych', 'min after those already sent')}</span></div>
@@ -687,7 +691,7 @@
 		};
 		// wpisanie liczby od razu włącza tryb, do którego należy pole
 		const pick = (name, value) => $(`input[name=${NS}_${name}][value=${value}]`).prop('checked', true);
-		$('#' + NS).on('input', `#${NS}_rmin, #${NS}_rmax`, () => { pick('mode', 'best'); });
+		$('#' + NS).on('input', `#${NS}_rmin, #${NS}_rmax`, () => { pick('mode', 'range'); });
 		$('#' + NS).on('input', `#${NS}_hours`, () => { pick('mode', 'time'); });
 		$('#' + NS).on('input', `#${NS}_tol`, () => { pick('mode', 'fill'); });
 		$('#' + NS).on('input change', 'input', update);
