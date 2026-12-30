@@ -246,17 +246,21 @@
 	}
 
 	// Atak i Klin mają osobne wojska i godzinę; godzina klina dotyczy tylko wioski, dla której ją wybrano (klinFor).
-	// Za pierwszym razem Klin zaczyna od defensywnych, Atak od ofensywnych.
+	// Klin zawsze zaczyna od defensywnych, Atak od ofensywnych; „wszystkie” i własny wybór zostają zapamiętane.
+	const startPreset = (mode, preset) => (mode === 'klin' && preset === 'off' ? 'deff' : mode === 'atak' && preset === 'deff' ? 'off' : preset);
 	function switchMode(s, mode, targetId) {
 		if (s.mode === mode) { return s; }
 		const byMode = Object.assign({}, s.byMode, { [s.mode]: { preset: s.preset, offUnits: s.offUnits, landing: s.landing, dayPicked: s.dayPicked, fromTrain: s.fromTrain } });
 		const t = byMode[mode] || { preset: mode === 'klin' ? 'deff' : 'off', offUnits: s.offUnits, landing: '' };
-		return freshLanding(Object.assign({}, s, { mode, byMode, preset: t.preset, offUnits: t.offUnits, landing: t.landing || '', dayPicked: !!t.dayPicked, fromTrain: !!t.fromTrain }), targetId);
+		return freshLanding(Object.assign({}, s, { mode, byMode, preset: startPreset(mode, t.preset), offUnits: t.offUnits, landing: t.landing || '', dayPicked: !!t.dayPicked, fromTrain: !!t.fromTrain }), targetId);
 	}
 	// zapamiętana godzina: w Klinie tylko dla tej samej wioski i gdy jeszcze nie minęła; w Ataku miniona → ta sama godzina dziś albo jutro
 	function freshLanding(s, targetId) {
 		const [, time] = splitLanding(s.landing), past = !(parseLanding(s.landing) > nowMs());
-		if (s.mode === 'klin') { return past || s.klinFor !== targetId ? Object.assign({}, s, { landing: '', dayPicked: false, fromTrain: false }) : s; }
+		if (s.mode === 'klin') {
+			const other = s.klinFor !== targetId, preset = other ? startPreset('klin', s.preset) : s.preset;
+			return past || other ? Object.assign({}, s, { preset, landing: '', dayPicked: false, fromTrain: false }) : s;
+		}
 		return time && past ? Object.assign({}, s, { landing: `${autoDate(time)} ${time}`, dayPicked: false }) : s;
 	}
 	// data, gdy gracz jej nie wpisał: dzisiaj, a jeśli godzina już minęła – jutro
