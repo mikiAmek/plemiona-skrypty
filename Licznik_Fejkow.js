@@ -1,49 +1,50 @@
 /*
- * Licznik Fejków v1.0.1
+ * Licznik Fejków v1.1.0
  * Autor: Mavionis
  *
- * Przegląd > Rozkazy: uruchom skrypt. (Na innym ekranie przenosi do Przeglądu > Rozkazy ze wszystkimi rozkazami.)
+ * Przegląd → Rozkazy → Ataki: liczy wysłane fejki, czyli ataki z małą liczbą taranów i katapult.
+ * Na innym ekranie otwiera tę stronę. Działa na komputerze i na telefonie.
  *
- * Liczy wysłane fejki – ataki z małą liczbą taranów/katapult (ustawiane w panelu):
- *  - w drodze teraz (z tabeli rozkazów),
- *  - wysłane dzisiaj / wczoraj / w ostatnich 7 dniach / wszystkie od pierwszego uruchomienia.
- * Godzinę wysłania wylicza z godziny dotarcia minus czas marszu (odległość × prędkość najwolniejszej jednostki).
- * Gra nie przechowuje historii rozkazów, więc skrypt zapisuje w przeglądarce numery fejków, które już widział.
- * Fejk, który dotrze i wróci między dwoma uruchomieniami, nie zostanie policzony – uruchamiaj skrypt raz dziennie.
+ * Godzinę wysłania wylicza z godziny dotarcia i czasu marszu. Gra nie przechowuje historii rozkazów,
+ * więc skrypt zapisuje w przeglądarce (localStorage) numery ataków, które już widział.
  *
- * Skrypt tylko czyta stronę – niczego nie wysyła ani nie klika. Jedyne zapytanie: prędkości jednostek
- * z serwera gry (interface.php, raz na świat). Nie łączy się z niczym poza serwerem gry.
+ * Skrypt tylko czyta stronę i niczego w grze nie zmienia. Jedyne zapytanie: prędkości jednostek
+ * z serwera gry (interface.php, raz na świat).
+ *
+ * EN: counts the fakes you have sent (Overviews → Commands → Attacks). It only reads the page.
  */
 (function () {
 	'use strict';
 
-	const NAME = 'Licznik Fejków';
-	const VERSION = 'v1.0.1';
+	const VERSION = 'v1.1.0';
 	const NS = 'LicznikFejkow';
-	const KEEP_DAYS = 30;                // tyle dni trzymamy numery rozkazów; starsze zostają tylko jako liczby dzienne
+	const KEEP_DAYS = 30;                // tyle dni trzymamy pojedyncze ataki; starsze zostają tylko jako liczby dzienne
 	const DAY = 86400000;
-
 	const DEFAULTS = { siegeMin: 1, siegeMax: 15, unitsMax: 1000 };
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 
+	const PL = typeof game_data === 'undefined' || String(game_data.locale || 'pl').indexOf('pl') === 0;
+	const tx = (pl, en) => (PL ? pl : en);   // po polsku na polskich światach, na innych po angielsku
+	const NAME = tx('Licznik Fejków', 'Fake Counter');
+
 	// ---------- Narzędzia ----------
 	const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-	const notify = (msg, type = 'InfoMessage') => {
-		if (typeof UI !== 'undefined' && UI[type]) { UI[type](esc(msg)); } else { alert(msg); }
+	const notify = msg => {
+		if (typeof UI !== 'undefined' && UI.ErrorMessage) { UI.ErrorMessage(esc(msg)); } else { alert(msg); }
 	};
+	const fmt = n => String(n).replace(/\B(?=(\d{3})+$)/g, PL ? '\u00a0' : ',');
 	const storageKey = key => `${NS}_${game_data.world}_${game_data.player.id}_${key}`;
 	const storageGet = key => { try { return JSON.parse(localStorage.getItem(storageKey(key))); } catch (e) { return null; } };
-	const storageSet = (key, val) => { try { localStorage.setItem(storageKey(key), JSON.stringify(val)); } catch (e) { /* brak miejsca */ } };
+	const storageSet = (key, val) => { try { localStorage.setItem(storageKey(key), JSON.stringify(val)); return true; } catch (e) { return false; } };
 	const pad = n => String(n).padStart(2, '0');
 	// Czas gry trzymamy jako „czas serwera zapisany jak UTC” – bez przesunięć strefy przeglądarki.
 	const dayKey = t => { const d = new Date(t); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; };
-	const dayLabel = k => { const [y, m, d] = k.split('-'); return `${d}.${m}.${y}`; };
+	const dayLabel = k => k.split('-').reverse().join('.');
 
 	function loadSettings() {
-		const s = Object.assign({}, DEFAULTS, storageGet('settings') || {});
-		s.siegeMin = Math.max(1, parseInt(s.siegeMin, 10) || DEFAULTS.siegeMin);
-		s.siegeMax = Math.max(s.siegeMin, parseInt(s.siegeMax, 10) || DEFAULTS.siegeMax);
-		s.unitsMax = Math.max(1, parseInt(s.unitsMax, 10) || DEFAULTS.unitsMax);
+		const saved = storageGet('settings'), s = Object.assign({}, DEFAULTS, saved && typeof saved === 'object' ? saved : {});
+		for (const k in DEFAULTS) { const v = parseInt(s[k], 10); s[k] = v > 0 && v < 1e6 ? v : DEFAULTS[k]; }
+		if (s.siegeMax < s.siegeMin) { s.siegeMax = s.siegeMin; }
 		return s;
 	}
 
@@ -51,197 +52,265 @@
 	function serverNow() {
 		const d = ($('#serverDate').text().match(/(\d+)\/(\d+)\/(\d+)/) || []).slice(1).map(Number);
 		const t = ($('#serverTime').text().match(/(\d+):(\d+):(\d+)/) || []).slice(1).map(Number);
-		if (d.length !== 3 || t.length !== 3) { throw 'nie odczytałem czasu serwera.'; }
+		if (d.length !== 3 || t.length !== 3) { throw tx('nie widzę na stronie czasu serwera.', 'the server time is not visible on this page.'); }
 		return Date.UTC(d[2], d[1] - 1, d[0], t[0], t[1], t[2]);
 	}
 
-	// „dzisiaj o 14:59:19:896”, „jutro o 08:00:01:295”, „dnia 27.11. o 08:14:59:000” → czas serwera
+	// „Jutro” w języku świata bierzemy z tekstów samej gry („jutro o %s”)
+	const TOMORROW = ((typeof lang !== 'undefined' && lang && lang['57d28d1b211fddbb7a499ead5bf23079']) || tx('jutro', 'tomorrow')).split('%')[0].trim().toLowerCase();
+
+	// „dzisiaj o 14:59:19:896”, „jutro o 08:00:01”, „dnia 27.11. o 08:14:59:000” → czas serwera
 	function parseArrival(text, now) {
-		const m = text.match(/(\d{1,2}):(\d{2}):(\d{2})(?::(\d{3}))?/);
+		const m = text.match(/(\d{1,2}):(\d{2}):(\d{2})/);
 		if (!m) { return null; }
 		const n = new Date(now);
 		let y = n.getUTCFullYear(), mo = n.getUTCMonth(), d = n.getUTCDate();
 		const dm = text.match(/(\d{1,2})\.(\d{1,2})\.(\d{2,4})?/);
 		if (dm) {
 			d = Number(dm[1]); mo = Number(dm[2]) - 1;
-			if (dm[3]) { y = Number(dm[3]) < 100 ? 2000 + Number(dm[3]) : Number(dm[3]); }
-			else if (mo < n.getUTCMonth() - 6) { y++; } // np. 02.01. widziane w grudniu
-		} else if (/jutro|tomorrow/i.test(text)) {
-			d += 1;
-		}
-		return Date.UTC(y, mo, d, Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4] || 0));
+			if (dm[3]) { y = Number(dm[3]) % 100 + 2000; } else if (mo < n.getUTCMonth() - 6) { y++; } // np. 02.01. widziane w grudniu
+		} else if (TOMORROW && text.toLowerCase().includes(TOMORROW)) { d += 1; }
+		return Date.UTC(y, mo, d, Number(m[1]), Number(m[2]), Number(m[3]));
 	}
 
 	const coordsOf = text => {
-		const all = [...String(text).matchAll(/(\d{1,3})\|(\d{1,3})/g)];
-		const m = all[all.length - 1];
+		const m = [...String(text).matchAll(/(\d{1,3})\|(\d{1,3})/g)].pop();
 		return m ? { x: Number(m[1]), y: Number(m[2]) } : null;
 	};
 
 	// ---------- Prędkości jednostek (min/pole) z serwera gry, raz na świat ----------
 	async function unitSpeeds() {
 		const cached = storageGet('speeds');
-		if (cached && cached.spear) { return cached; }
-		const xml = await $.get('/interface.php?func=get_unit_info');
+		if (cached && cached.ram > 0) { return cached; }
+		let xml = '';
+		try { xml = await $.get('/interface.php?func=get_unit_info'); } catch (e) { /* komunikat niżej */ }
 		const speeds = {};
 		$(xml).find('config').children().each(function () {
 			const v = parseFloat($(this).find('speed').first().text());
 			if (v > 0) { speeds[this.nodeName] = v; }
 		});
-		if (!speeds.ram) { throw 'nie odczytałem prędkości jednostek.'; }
+		if (!speeds.ram) { throw tx('nie udało się pobrać prędkości jednostek. Spróbuj jeszcze raz.', 'the unit speeds could not be loaded. Try again.'); }
 		storageSet('speeds', speeds);
 		return speeds;
 	}
 
-	// ---------- Rozkazy z tabeli ----------
-	function readCommands(now) {
-		const table = $('#commands_table');
-		// kolejność kolumn jednostek z nagłówka (obrazki unit_xxx)
-		const cols = table.find('tr').first().find('th').map(function () {
-			const m = ($(this).find('img').attr('src') || '').match(/unit_(\w+)\./);
-			return m ? m[1] : null;
-		}).get().filter(Boolean);
-		const list = [];
-		table.find('tr').slice(1).each(function () {
-			const tr = $(this);
-			const span = tr.find('[data-command-id]').first();
-			const id = Number(span.data('command-id'));
-			const type = String(span.data('command-type') || '');
-			if (!id || (type !== 'attack' && type !== 'return')) { return; }
+	// ---------- Ataki z tabeli rozkazów ----------
+	// Komputer: jednostki są w wierszu rozkazu, a ich nazwy w nagłówku tabeli.
+	// Telefon: jednostki są w następnym wierszu, w małej tabelce z obrazkami.
+	const unitNames = cells => cells.map((i, td) => (($(td).find('img').attr('src') || '').match(/unit_(\w+)\./) || [])[1] || '').get();
+	function readAttacks(now) {
+		const table = $('#commands_table'), list = [];
+		const header = unitNames(table.find('tr').first().children('th')).filter(Boolean);
+		table.find('.quickedit[data-id]').each(function () {
+			const label = $(this), tr = label.closest('tr'), type = tr.find('[data-command-type]').attr('data-command-type');
+			if (type && type !== 'attack') { return; }
+			let cells = tr.children('td.unit-item'), names = header;
+			if (!cells.length) {
+				const inner = tr.next().find('table').first();
+				cells = inner.find('td.unit-item');
+				names = unitNames(inner.find('tr').first().children('td'));
+			}
 			const units = {};
-			tr.find('td.unit-item').each(function (i) { if (cols[i]) { units[cols[i]] = parseInt($(this).text(), 10) || 0; } });
+			cells.each((i, td) => { if (names[i]) { units[names[i]] = parseInt($(td).text().replace(/[\s.,]/g, ''), 10) || 0; } });
 			const tds = tr.children('td');
 			list.push({
-				id, type, units,
-				target: coordsOf(tr.find('.quickedit-label').first().text()),
+				id: Number(label.attr('data-id')), units,
+				target: coordsOf(label.find('.quickedit-label').text()),   // brak, gdy gracz zmienił nazwę rozkazu
 				source: coordsOf(tds.eq(1).text()),
-				arrival: parseArrival(tds.eq(2).text(), now),
-				label: $.trim(tr.find('.quickedit-label').first().text())
+				arrival: parseArrival(tds.eq(2).text(), now)
 			});
 		});
-		return list;
+		return list.filter(c => c.id > 0);
 	}
-
 	const siegeOf = c => (c.units.ram || 0) + (c.units.catapult || 0);
 	const totalOf = c => UNITS.reduce((t, u) => t + (c.units[u] || 0), 0);
-	const isFake = (c, s) => siegeOf(c) >= s.siegeMin && siegeOf(c) <= s.siegeMax && totalOf(c) <= s.unitsMax;
 
-	// godzina wysłania = dotarcie − czas marszu (powrót: − 2 × czas marszu)
-	function sentTime(c, speeds) {
-		if (!c.arrival || !c.source || !c.target) { return null; }
-		const slowest = Math.max(...UNITS.filter(u => c.units[u] > 0).map(u => speeds[u] || 0));
-		if (!(slowest > 0)) { return null; }
-		const dist = Math.hypot(c.source.x - c.target.x, c.source.y - c.target.y);
-		const travel = Math.round(dist * slowest * 60) * 1000;
-		return c.arrival - (c.type === 'return' ? 2 * travel : travel);
+	// Godzina wysłania = dotarcie − czas marszu; null, gdy nie znamy celu
+	function sentTime(c, speeds, now) {
+		const slowest = Math.max(0, ...UNITS.filter(u => c.units[u] > 0).map(u => speeds[u] || 0));
+		if (!c.arrival || !c.source || !c.target || !slowest) { return null; }
+		return Math.min(now, c.arrival - Math.round(Math.hypot(c.source.x - c.target.x, c.source.y - c.target.y) * slowest * 60) * 1000);
 	}
 
 	// ---------- Dziennik ----------
-	// log: { seen: { id: czasWysłania }, days: { 'RRRR-MM-DD': liczba starszych fejków }, since: czas pierwszego uruchomienia }
+	// log: { seen: { nr: [czas wysłania, tarany + katapulty, wszystkie jednostki] }, days: { 'RRRR-MM-DD': starsze fejki },
+	//        since: od kiedy liczymy, top i at: najwyższy numer ataku i czas z poprzedniego uruchomienia,
+	//        fromId i from: po wyzerowaniu – pomijaj ataki o tych i niższych numerach oraz wysłane wcześniej }
+	// W wersji 1.0 „seen” trzymało sam czas (same fejki) – taki wpis zawsze liczy się jako fejk.
+	const isFake = (e, s) => !Array.isArray(e) || (e[1] >= s.siegeMin && e[1] <= s.siegeMax && e[2] <= s.unitsMax);
+	const timeOf = e => (Array.isArray(e) ? e[0] : e);
 	function loadLog(now) {
-		const log = storageGet('log') || {};
-		log.seen = log.seen || {};
-		log.days = log.days || {};
-		log.since = log.since || now;
-		return log;
+		const raw = storageGet('log'), log = raw && typeof raw === 'object' ? raw : {}, out = { seen: {}, days: {} };
+		for (const k of ['since', 'top', 'at', 'fromId', 'from']) { out[k] = log[k] > 0 ? Number(log[k]) : k === 'since' ? now : 0; }
+		for (const [id, e] of Object.entries(log.seen || {})) {
+			if (Number(id) > 0 && (Array.isArray(e) ? e.length === 3 && e.every(Number.isFinite) : Number.isFinite(e))) { out.seen[id] = e; }
+		}
+		for (const [k, n] of Object.entries(log.days || {})) { if (/^\d{4}-\d{2}-\d{2}$/.test(k) && Number.isInteger(n) && n > 0) { out.days[k] = n; } }
+		return out;
 	}
-
-	function updateLog(log, fakes, speeds, now) {
-		let added = 0;
-		fakes.forEach(c => {
-			if (log.seen[c.id] !== undefined) { return; }
-			log.seen[c.id] = sentTime(c, speeds) ?? now; // bez współrzędnych – liczymy jako wysłany teraz
-			added++;
+	// loaded: kiedy gra wczytała tę stronę; full: widać ataki ze wszystkich wiosek
+	function updateLog(log, attacks, speeds, s, now, loaded, full) {
+		// Numery rozkazów rosną, więc atak o numerze wyższym niż wszystkie poprzednio widziane wysłano po poprzednim uruchomieniu
+		const notBefore = (id, t) => (log.top && id > log.top ? Math.max(t, Math.min(log.at, now)) : t);
+		const list = attacks.map(c => ({ c, id: c.id, t: sentTime(c, speeds, now) })).sort((a, b) => a.id - b.id);
+		list.forEach(a => { if (a.t !== null) { a.t = notBefore(a.id, a.t); } });
+		const known = list.filter(a => a.t !== null).concat(Object.entries(log.seen).map(([id, e]) => ({ id: Number(id), t: timeOf(e) }))).sort((a, b) => a.id - b.id);
+		let next = 0;
+		list.forEach(({ c, id, t }) => {
+			if (log.seen[id] !== undefined || !siegeOf(c) || id <= log.fromId) { return; }
+			if (t === null) {   // nieznany cel: czas szacujemy z rozkazów o najbliższych numerach
+				while (next < known.length && known[next].id < id) { next++; }
+				const lo = known[next - 1], hi = known[next];
+				t = notBefore(id, !hi ? now : !lo ? hi.t : Math.round(lo.t + (hi.t - lo.t) * (id - lo.id) / (hi.id - lo.id)));
+			}
+			if (t >= log.from) { log.seen[id] = [t, siegeOf(c), totalOf(c)]; }
 		});
-		// numery starsze niż KEEP_DAYS zamieniamy na liczby dzienne (taki rozkaz nie może już być w przeglądzie)
-		Object.keys(log.seen).forEach(id => {
-			const t = log.seen[id];
-			if (now - t > KEEP_DAYS * DAY) { const k = dayKey(t); log.days[k] = (log.days[k] || 0) + 1; delete log.seen[id]; }
-		});
-		return added;
+		if (full) { log.top = Math.max(log.top, ...list.slice(-1).map(a => a.id)); log.at = loaded; }
+		const flying = new Set(list.map(a => String(a.id)));
+		for (const [id, e] of Object.entries(log.seen)) {
+			if (now - timeOf(e) <= KEEP_DAYS * DAY || flying.has(id) || !full) { continue; }
+			if (isFake(e, s)) { const k = dayKey(timeOf(e)); log.days[k] = (log.days[k] || 0) + 1; }
+			delete log.seen[id];
+		}
 	}
-
-	function countsByDay(log) {
+	function countsByDay(log, s) {
 		const days = Object.assign({}, log.days);
-		Object.values(log.seen).forEach(t => { const k = dayKey(t); days[k] = (days[k] || 0) + 1; });
+		Object.values(log.seen).forEach(e => { if (isFake(e, s)) { const k = dayKey(timeOf(e)); days[k] = (days[k] || 0) + 1; } });
 		return days;
 	}
 
-	// ---------- Panel ----------
-	function render(s, data) {
+	// ---------- Okno ----------
+	// Aktywna grupa wiosek: na komputerze pogrubiona pozycja menu, na telefonie lista rozwijana
+	function activeGroup() {
+		const strong = $('strong.group-menu-item').first(), opt = $('.vis_item select').first().find('option:selected');
+		const clean = t => t.trim().replace(/^[>[\s]+|[<\]\s]+$/g, '');
+		if (strong.length) { return { name: clean(strong.text()), all: strong.attr('data-group-id') === '0' }; }
+		return opt.length ? { name: clean(opt.text()), all: /(^|group=)0(&|$)/.test(opt.val()) } : null;
+	}
+
+	function render(s, log, attacks, now, saved) {
 		$('#' + NS).remove();
-		if (!$('#' + NS + '_css').length) {
-			$('head').append(`<style id="${NS}_css">#${NS} label{display:inline;margin:0;white-space:nowrap}#${NS} input[type=text]{vertical-align:middle}#${NS} small{color:#5a4a2a}</style>`);
-		}
-		const { now, fakes, returning, days, log, added } = data;
-		const today = dayKey(now), yesterday = dayKey(now - DAY);
-		const week = Object.keys(days).filter(k => k > dayKey(now - 7 * DAY)).reduce((t, k) => t + days[k], 0);
-		const total = Object.values(days).reduce((t, n) => t + n, 0);
-		const lastDays = Object.keys(days).sort().reverse().slice(0, 14);
+		$('#' + NS + '_css').remove();
+		$('head').append(`<style id="${NS}_css">
+			#${NS}{padding:8px;margin-bottom:10px;line-height:18px;text-align:left}
+			#${NS} .head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:2px 16px;margin-bottom:6px}
+			#${NS} h3{margin:0}
+			#${NS} table{width:100%;margin:0 0 6px}
+			#${NS} .res{table-layout:fixed}
+			#${NS} .res td{padding:4px}
+			#${NS} .res b{font-size:16px}
+			#${NS} .g{color:#7a6a4a}
+			#${NS} .warn{color:#b00000}
+			#${NS} input{width:36px;text-align:center;vertical-align:middle;box-sizing:border-box}
+			#${NS} input.w{width:52px}
+			#${NS} input.bad{border:2px solid #b00000}
+			#${NS} .nw{white-space:nowrap}
+			#${NS} .ln{margin-bottom:6px}
+			#${NS} .links a{margin-right:16px}
+			#${NS} .days td{width:50%}
+			@media (max-width:640px){
+				#${NS},#${NS} table{font-size:14px;line-height:21px}
+				#${NS}{max-width:calc(100vw - 12px);box-sizing:border-box}
+				#${NS} .res tr{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px}
+				#${NS} .res tr:first-child{display:none}
+				#${NS} .res td{display:block;grid-column:span 3;box-sizing:border-box}
+				#${NS} .res td:nth-child(5){grid-column:span 6}
+				#${NS} .res td::before{content:attr(data-name);display:block;font-size:12px;color:#7a6a4a}
+				#${NS} .res b{font-size:20px}
+				#${NS} input{font-size:16px;height:36px;width:46px}
+				#${NS} input.w{width:62px}
+				#${NS} .set{line-height:42px}
+				#${NS} .links a{display:inline-block;padding:8px 0}
+			}</style>`);
+		const group = activeGroup(), partial = !!group && !group.all;
 		$($('#content_value').length ? '#content_value' : '#mobileContent').first().prepend(`
-			<div id="${NS}" class="vis" style="padding:8px;margin-bottom:10px">
-				<h3 style="margin:0 0 6px 0">${NAME} <small>${VERSION}</small></h3>
-				<table class="vis" style="width:100%">
-					<tr><th colspan="2">Fejki</th></tr>
-					<tr><td style="width:190px">W drodze teraz</td><td><b>${fakes - returning}</b>${returning ? ` <small>(+ ${returning} wracających)</small>` : ''}</td></tr>
-					<tr><td>Wysłane dzisiaj</td><td><b style="font-size:13px">${days[today] || 0}</b></td></tr>
-					<tr><td>Wysłane wczoraj</td><td><b>${days[yesterday] || 0}</b></td></tr>
-					<tr><td>Ostatnie 7 dni</td><td><b>${week}</b></td></tr>
-					<tr><td>Wszystkie</td><td><b>${total}</b> <small>– liczone od ${dayLabel(dayKey(log.since))}</small></td></tr>
-				</table>
-				<p style="margin:6px 0"><small>Nowych w tym uruchomieniu: <b>${added}</b>. Gra nie przechowuje historii rozkazów – fejk, który dotrze i wróci między dwoma uruchomieniami skryptu, nie zostanie policzony, więc uruchamiaj go co najmniej raz dziennie.</small></p>
-				${lastDays.length ? `<details><summary style="cursor:pointer"><b>Dzień po dniu</b></summary>
-					<table class="vis" style="margin-top:4px"><tr><th>Dzień</th><th>Wysłane fejki</th></tr>
-					${lastDays.map(k => `<tr><td>${dayLabel(k)}</td><td style="text-align:right">${days[k]}</td></tr>`).join('')}</table></details>` : ''}
-				<table class="vis" style="width:100%;margin-top:6px">
-					<tr><th colspan="2">Co liczyć jako fejk</th></tr>
-					<tr><td style="width:190px">Taranów + katapult</td><td>od <input type="text" id="${NS}_smin" value="${s.siegeMin}" style="width:30px"> do <input type="text" id="${NS}_smax" value="${s.siegeMax}" style="width:30px"></td></tr>
-					<tr><td>Wszystkich jednostek</td><td>do <input type="text" id="${NS}_umax" value="${s.unitsMax}" style="width:45px"> <small>– 1000 = „Mały atak” w grze</small></td></tr>
-					<tr><td colspan="2"><small>Zmiana ustawień działa od następnego uruchomienia – fejki już policzone zostają.</small></td></tr>
-				</table>
-				<div style="margin-top:6px"><a href="#" id="${NS}_reset">wyzeruj licznik</a> <span id="${NS}_resetask"></span></div>
+			<div id="${NS}" class="vis vis_item">
+				<div class="head"><h3>${NAME} <small>${VERSION}</small></h3>${group ? `<span>${tx('Grupa', 'Group')}: <b>${esc(group.name)}</b></span>` : ''}</div>
+				${partial ? `<div class="ln"><b class="warn">${tx('Uwaga:', 'Note:')}</b> ${tx('nowe fejki liczę tylko z tej grupy wiosek. Wybierz w grze wszystkie i uruchom skrypt jeszcze raz.', 'new fakes are counted only from this village group. Choose all villages in the game and run the script again.')}</div>` : ''}
+				${saved ? '' : `<div class="ln"><b class="warn">${tx('Uwaga:', 'Note:')}</b> ${tx('przeglądarka nie zapisała licznika, bo brakuje miejsca albo pamięć jest wyłączona.', 'the browser could not save the counter: its storage is full or turned off.')}</div>`}
+				<div id="${NS}_out"></div>
+				<div class="ln set">${tx('Fejk to atak, który ma', 'A fake is an attack with')} <span class="nw"><input type="text" inputmode="numeric" id="${NS}_siegeMin" value="${s.siegeMin}" aria-label="${tx('Najmniej taranów i katapult', 'Fewest rams and catapults')}"> –
+					<input type="text" inputmode="numeric" id="${NS}_siegeMax" value="${s.siegeMax}" aria-label="${tx('Najwięcej taranów i katapult', 'Most rams and catapults')}"> ${tx('taranów i katapult', 'rams and catapults')}</span>
+					<span class="nw">${tx('i najwyżej', 'and at most')} <input type="text" inputmode="numeric" class="w" id="${NS}_unitsMax" value="${s.unitsMax}" aria-label="${tx('Najwięcej jednostek w ataku', 'Most units in an attack')}"> ${tx('jednostek.', 'units.')}</span></div>
+				<div class="ln g">${tx('Uruchamiaj raz dziennie na tym samym urządzeniu. Fejk, który dotrze, zanim skrypt go zobaczy, nie zostanie policzony.', 'Run it once a day on the same device. A fake that arrives before the script has seen it is not counted.')}</div>
+				<div class="links"><a href="#" role="button" id="${NS}_daysbtn"></a> <a href="#" role="button" id="${NS}_reset">${tx('Wyzeruj licznik', 'Reset the counter')}</a> <span id="${NS}_ask"></span></div>
+				<div id="${NS}_days" hidden></div>
 			</div>`);
-		$('#' + NS).on('input', 'input[type=text]', () => {
-			storageSet('settings', { siegeMin: $(`#${NS}_smin`).val(), siegeMax: $(`#${NS}_smax`).val(), unitsMax: $(`#${NS}_umax`).val() });
+
+		const draw = () => {
+			const days = countsByDay(log, s), today = dayKey(now), week = dayKey(now - 7 * DAY);
+			const sum = keep => Object.keys(days).filter(keep).reduce((t, k) => t + days[k], 0);
+			const flying = attacks.filter(c => isFake([0, siegeOf(c), totalOf(c)], s)).length;
+			const first = Object.keys(days).concat(dayKey(log.since)).sort()[0];
+			const cells = [
+				[tx('Dzisiaj', 'Today'), days[today] || 0], [tx('Wczoraj', 'Yesterday'), days[dayKey(now - DAY)] || 0],
+				[tx('Ostatnie 7 dni', 'Last 7 days'), sum(k => k > week)], [tx('W drodze', 'On the way'), flying],
+				[tx('Razem', 'Total'), sum(() => true), tx('od ', 'since ') + dayLabel(first)]
+			];
+			$(`#${NS}_out`).html(`<table class="vis res"><tr>${cells.map(c => `<th>${c[0]}</th>`).join('')}</tr>
+				<tr>${cells.map(c => `<td data-name="${c[0]}"><b>${fmt(c[1])}</b>${c[2] ? ` <span class="g nw">${c[2]}</span>` : ''}</td>`).join('')}</tr></table>`);
+			const last = Object.keys(days).sort().reverse().slice(0, 14);
+			$(`#${NS}_days`).html(`<table class="vis days" style="margin-top:6px"><tr><th>${tx('Dzień', 'Day')}</th><th>${tx('Wysłane fejki', 'Fakes sent')}</th></tr>${last.map(k => `<tr><td>${dayLabel(k)}</td><td>${fmt(days[k])}</td></tr>`).join('')}</table>`);
+			$(`#${NS}_daysbtn`).toggle(last.length > 0);
+		};
+		const showDays = on => { $(`#${NS}_days`).prop('hidden', !on); $(`#${NS}_daysbtn`).text(on ? tx('Ukryj dni', 'Hide days') : tx('Pokaż dzień po dniu', 'Show day by day')); };
+		draw();
+		showDays(false);
+
+		// Zmiana ustawień od razu przelicza wszystkie liczby; błędny wpis dostaje czerwoną ramkę i jest pomijany
+		$('#' + NS).on('input', 'input', () => {
+			const v = {}, wrong = {};
+			for (const k in DEFAULTS) {
+				const text = $(`#${NS}_${k}`).val().trim().replace(/[\s.,](?=\d{3}$)/, '');
+				v[k] = /^\d{1,6}$/.test(text) ? Number(text) : 0;
+				wrong[k] = v[k] < 1;
+			}
+			if (v.siegeMax < v.siegeMin) { wrong.siegeMax = true; }
+			for (const k in wrong) { $(`#${NS}_${k}`).toggleClass('bad', wrong[k]); }
+			if (Object.values(wrong).includes(true)) { return; }
+			Object.assign(s, v);
+			storageSet('settings', s);
+			draw();
 		});
+		$(`#${NS}_daysbtn`).on('click', e => { e.preventDefault(); showDays($(`#${NS}_days`).prop('hidden')); });
 		// zerowanie w dwóch kliknięciach (bez okienek przeglądarki)
 		$(`#${NS}_reset`).on('click', e => {
 			e.preventDefault();
-			$(`#${NS}_resetask`).html(`– na pewno? <a href="#" id="${NS}_resetyes"><b>tak, wyzeruj</b></a>`);
-			$(`#${NS}_resetyes`).on('click', ev => {
+			$(`#${NS}_ask`).html(`${tx('Na pewno?', 'Are you sure?')} <a href="#" role="button" id="${NS}_yes"><b>${tx('Tak, wyzeruj', 'Yes, reset')}</b></a>`);
+			$(`#${NS}_yes`).on('click', ev => {
 				ev.preventDefault();
-				storageSet('log', null);
-				notify(`${NAME}: licznik wyzerowany – uruchom skrypt ponownie.`, 'SuccessMessage');
-				$('#' + NS).remove();
+				// w wybranej grupie albo na dawno otwartej stronie nie widać wszystkich ataków, więc wtedy patrzymy też na godzinę wysłania
+				const clicked = serverNow(), blind = partial || performance.now() > 60000;
+				const empty = { seen: {}, days: {}, since: clicked, top: log.top, at: log.at, from: blind ? clicked : 0, fromId: Math.max(log.top, ...attacks.map(c => c.id)) };
+				if (!storageSet('log', empty)) { $(`#${NS}_ask`).text(tx('Nie udało się: przeglądarka nie zapisuje danych.', 'It did not work: the browser does not save data.')); return; }
+				Object.assign(log, empty);
+				$(`#${NS}_ask`).text(tx('Licznik wyzerowany.', 'The counter has been reset.'));
+				draw();
 			});
 		});
 	}
 
 	// ---------- Start ----------
 	async function main() {
-		if (typeof game_data === 'undefined') { notify(`${NAME}: uruchom skrypt w grze.`); return; }
-		const url = location.href;
-		// bez rozkazów gra nie pokazuje tabeli – wtedy liczymy zero w drodze, a licznik i tak się pokazuje
-		const onCommands = game_data.screen === 'overview_villages' && (game_data.mode === 'commands' || /[?&]mode=commands(&|$)/.test(url));
-		if (!onCommands || !/[?&]page=-1(&|$)/.test(url)) {
-			const t = game_data.player.sitter && Number(game_data.player.sitter) > 0 ? '&t=' + game_data.player.id : '';
-			location.href = `/game.php?village=${game_data.village.id}${t}&screen=overview_villages&mode=commands&type=all&page=-1`;
+		if (typeof game_data === 'undefined') { alert(NAME + ': ' + tx('uruchom skrypt w grze.', 'run the script in the game.')); return; }
+		const p = new URLSearchParams(location.search);
+		if (p.get('screen') !== 'overview_villages' || p.get('mode') !== 'commands' || p.get('type') !== 'attack' || p.get('page') !== '-1') {
+			const t = Number(game_data.player.sitter) > 0 ? '&t=' + game_data.player.id : '';   // zastępstwo konta
+			location.href = `/game.php?village=${game_data.village.id}${t}&screen=overview_villages&mode=commands&type=attack&page=-1`;
 			return;
 		}
-		const s = loadSettings();
-		const now = serverNow();
+		const now = serverNow(), loaded = now - Math.round(performance.now()), group = activeGroup();
 		const speeds = await unitSpeeds();
-		const fakes = readCommands(now).filter(c => isFake(c, s));
-		const log = loadLog(now);
-		const added = updateLog(log, fakes, speeds, now);
-		storageSet('log', log);
-		render(s, { now, fakes: fakes.length, returning: fakes.filter(c => c.type === 'return').length, days: countsByDay(log), log, added });
+		const s = loadSettings(), attacks = readAttacks(loaded), log = loadLog(now);
+		updateLog(log, attacks, speeds, s, now, loaded, !group || group.all);
+		render(s, log, attacks, now, storageSet('log', log));
 	}
 
-	if (Date.now() - (window[NS + '_lastRun'] || 0) < 500) { return; } // gra potrafi wykonać skrót dwa razy naraz
+	const since = Date.now() - (window[NS + '_lastRun'] || 0);
+	if (since >= 0 && since < 500) { return; } // gra potrafi wykonać skrót dwa razy naraz
 	window[NS + '_lastRun'] = Date.now();
 	main().catch(ex => {
-		notify(NAME + ': ' + (typeof ex === 'string' ? ex : 'błąd – ' + (ex && ex.message ? ex.message : ex)), 'ErrorMessage');
+		notify(NAME + ': ' + (typeof ex === 'string' ? ex : tx('błąd', 'error') + ' – ' + (ex && ex.message ? ex.message : ex)));
 		console.error(NAME, ex);
 	});
 })();
