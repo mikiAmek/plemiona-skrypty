@@ -556,10 +556,14 @@
 					#${NS} table.vis td,#${NS} table.vis th{padding:3px 4px;height:auto}
 					#${NS} small{font-size:12px}
 					#${NS}_settings table.vis td:first-child{width:84px!important}
-					#${NS} input[type=text],#${NS} input[type=number]{box-sizing:border-box;width:58px!important;height:28px;min-height:0;margin:1px 0;padding:0 4px;font-size:15px}
+					#${NS} input[type=text],#${NS} input[type=number]{box-sizing:border-box;width:64px!important;height:28px;min-height:0;margin:1px 0;padding:0 4px;font-size:15px}
 					#${NS} #${NS}_far_h,#${NS} #${NS}_far_min{width:34px!important}
+					#${NS} input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 					#${NS} input[type=radio],#${NS} input[type=checkbox]{width:18px;height:18px;min-width:0;margin:0 4px 0 0}
 					#${NS} select{max-width:100%;font-size:14px}
+					#${NS}_settings table.vis{table-layout:fixed}
+					#${NS}_targetId{width:100%}
+					#${NS} label{display:inline-block}
 					#${NS} .${NS}_in{white-space:nowrap}
 					#${NS}_planBox{max-height:none!important}
 					#${NS}_planBox td,#${NS}_planBox th+th{white-space:nowrap}
@@ -939,7 +943,7 @@
 		const html = await load(callUrl(plan));
 		const doc = $('<div>').append($.parseHTML(html)); // bez wykonywania skryptów strony
 		const newForm = doc.find('form[name="call-resources"]')[0];
-		if (!newForm && /"screen":"market"/.test(html) && !premiumHint()) { return 'no market'; }   // strona Rynku bez formularza: w tej wiosce nie ma Rynku
+		if (!newForm && !plan.sent && /"buildings":\{[^}]*"market":"?0"?[,}]/.test(html)) { return 'no market'; }   // poziom Rynku z danych gry
 		if (!newForm) { throw tx('Nie wczytałem ekranu Wezwij. Odśwież stronę i spróbuj ponownie.', 'Could not load the Request page. Reload the page and try again.') + premiumHint(); }
 		const oldForm = $('form[name="call-resources"]')[0];
 		if (!oldForm) { location.href = callUrl(plan); return 'reload'; }   // np. otwarta jest wioska bez Rynku
@@ -1029,7 +1033,7 @@
 			const more = plan.summons.length > 1;
 			plan.summons.shift(); save(); resetForm();
 			notify(NAME + ': ' + tx('ta wioska nie ma Rynku, więc pomijam jej wezwanie.', 'this village has no Market, so its request is skipped.') +
-				(more ? tx(' Kliknij skrypt, wypełni następne.', ' Click the script to fill in the next one.') : ''));
+				(more ? tx(' Kliknij skrypt, wypełni następne.', ' Click the script to fill in the next one.') : tx(' To było ostatnie wezwanie z planu.', ' It was the last request of the plan.')) + (unsure ? unsureText : ''));
 			return;
 		}
 		const rows = getCallRows();
@@ -1047,7 +1051,7 @@
 		if (!filled) {
 			plan.summons.shift(); save(); resetForm();
 			notify(NAME + ': ' + tx('wioski z tego wezwania nie mają już surowców albo kupców, więc je pomijam.', 'the villages of this request have no resources or merchants left, so it is skipped.') +
-				(left ? tx(' Kliknij skrypt, wypełni następne.', ' Click the script to fill in the next one.') : ''));
+				(left ? tx(' Kliknij skrypt, wypełni następne.', ' Click the script to fill in the next one.') : '') + (unsure ? unsureText : ''));
 			return;
 		}
 
