@@ -887,18 +887,18 @@
 
 	// ---------- Ekran Rynek > Wezwij ----------
 
-	// <tr class="supply_location" data-village="ID">: pola resource[ID][wood|stone|iron], checkbox select-village,
+	// Wiersz (komputer) albo ramka (telefon) .supply_location, data-village="ID": pola resource[ID][wood|stone|iron], checkbox select-village,
 	// data-res = surowce wioski, .traders = wolni/wszyscy kupcy (gra poprawia je po wysłaniu)
 	function getCallRows() {
 		const rows = {};
-		$('#village_list tr.supply_location').each(function () {
+		$('#village_list .supply_location').each(function () {
 			const tr = $(this), id = String(tr.attr('data-village'));
 			const checkbox = tr.find('input[name="select-village"]')[0];
 			const fields = RES_CLASSES.map(res => tr.find(`input[name="resource[${id}][${res}]"]`)[0]);
 			if (!checkbox || fields.some(f => !f)) { return; }
 			rows[id] = {
 				tr, checkbox, fields,
-				resources: fields.map(f => Number($(f).closest('td').data('res')) || 0),
+				resources: fields.map(f => Number($(f).closest('[data-res]').data('res')) || 0),
 				traders: toNumber(tr.find('.traders').text().split('/')[0])
 			};
 		});
@@ -908,7 +908,7 @@
 	// Pokazuje pola z kwotami zaznaczonej wioski albo jej surowce, gdy nie jest zaznaczona (tak jak gra)
 	function showFields(row, on) {
 		row.fields.forEach(field => {
-			$(field).toggleClass('hide_toggle', !on).prop('disabled', !on).closest('td').find('.res').first().toggleClass('hide_toggle', on);
+			$(field).toggleClass('hide_toggle', !on).prop('disabled', !on).closest('[data-res]').find('.res').toggleClass('hide_toggle', on);
 		});
 	}
 	function clearRow(row) {
@@ -949,7 +949,7 @@
 		}
 		// gra nie obsługuje podmienionego formularza, więc zaznaczanie wiosek robimy sami; wysyła go sama przeglądarka
 		$(newForm).on('change', 'input[name="select-village"]', function () {
-			const row = getCallRows()[String($(this).closest('tr').attr('data-village'))];
+			const row = getCallRows()[String($(this).closest('.supply_location').attr('data-village'))];
 			if (row) { showFields(row, this.checked); }
 		}).on('change', 'input[name="select-all"], .select-all-trigger', function () {
 			const on = this.checked;
