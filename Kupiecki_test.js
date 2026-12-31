@@ -551,7 +551,7 @@
 		<div id="${NS}" class="vis vis_item" style="margin-bottom:10px;padding:8px">
 			<style>#${NS} label{display:inline;margin:0;float:none}#${NS} input,#${NS} select{vertical-align:middle}
 				@media (max-width:640px){
-					#${NS}{max-width:calc(100vw - 14px);box-sizing:border-box;padding:6px!important;overflow-wrap:break-word}
+					#${NS}{max-width:calc(100vw - 14px);box-sizing:border-box;padding:6px!important;overflow-wrap:anywhere}
 					#${NS},#${NS} table.vis td,#${NS} table.vis th{font-size:13px;line-height:18px}
 					#${NS} table.vis td,#${NS} table.vis th{padding:3px 4px;height:auto}
 					#${NS} small{font-size:12px}
@@ -946,7 +946,11 @@
 		if (!newForm && !plan.sent && /"buildings":\{[^}]*"market":"?0"?[,}]/.test(html)) { return 'no market'; }   // poziom Rynku z danych gry
 		if (!newForm) { throw tx('Nie wczytałem ekranu Wezwij. Odśwież stronę i spróbuj ponownie.', 'Could not load the Request page. Reload the page and try again.') + premiumHint(); }
 		const oldForm = $('form[name="call-resources"]')[0];
-		if (!oldForm) { location.href = callUrl(plan); return 'reload'; }   // np. otwarta jest wioska bez Rynku
+		if (!oldForm) {
+			notify(NAME + ': ' + tx('otwieram stronę Wezwij, tam kliknij skrypt jeszcze raz.', 'opening the Request page, click the script again there.'), 'InfoMessage');
+			location.href = callUrl(plan);
+			return 'reload';
+		}   // np. otwarta jest wioska bez Rynku
 		$(oldForm).replaceWith(newForm);
 		if (String(formVillage()) !== String(plan.summons[0].destination)) {
 			throw tx('Wczytałem formularz innej wioski, więc przerywam. Odśwież stronę.', 'The loaded form belongs to another village, so I stopped. Reload the page.');
