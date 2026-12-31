@@ -555,8 +555,8 @@
 					#${NS},#${NS} table.vis td,#${NS} table.vis th{font-size:13px;line-height:18px}
 					#${NS} table.vis td,#${NS} table.vis th{padding:3px 4px;height:auto}
 					#${NS} small{font-size:12px}
-					#${NS}_settings table.vis td:first-child{width:84px!important}
-					#${NS} input[type=text],#${NS} input[type=number]{box-sizing:border-box;width:64px!important;height:28px;min-height:0;margin:1px 0;padding:0 4px;font-size:15px}
+					#${NS}_settings table.vis td:first-child{width:74px!important}
+					#${NS} input[type=text],#${NS} input[type=number]{box-sizing:border-box;width:56px!important;height:28px;min-height:0;margin:1px 0;padding:0 3px;font-size:14px}
 					#${NS} #${NS}_far_h,#${NS} #${NS}_far_min{width:34px!important}
 					#${NS} input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 					#${NS} input[type=radio],#${NS} input[type=checkbox]{width:18px;height:18px;min-width:0;margin:0 4px 0 0}
@@ -564,6 +564,8 @@
 					#${NS}_settings table.vis{table-layout:fixed}
 					#${NS}_targetId{width:100%}
 					#${NS} label{display:inline-block}
+					#${NS} h3{font-size:16px}
+					#${NS}_toggleSettings{white-space:nowrap}
 					#${NS} .${NS}_in{white-space:nowrap}
 					#${NS}_planBox{max-height:none!important}
 					#${NS}_planBox td,#${NS}_planBox th+th{white-space:nowrap}
