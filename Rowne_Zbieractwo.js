@@ -1,5 +1,5 @@
 /*
- * Równe Zbieractwo v2.7.10
+ * Równe Zbieractwo v2.7.11
  * Autor: Mavionis
  *
  * Plac > Zbieractwo masowe: uruchom skrypt. Pojawi się panel z ustawieniami.
@@ -33,7 +33,7 @@
 	}
 
 	const NAME = tx('Równe Zbieractwo', 'Equal Scavenging (Równe Zbieractwo)');
-	const VERSION = 'v2.7.10';
+	const VERSION = 'v2.7.11';
 	const NS = 'RowneZbieractwo';
 	const LATE_MARGIN = 10;             // s od wypełnienia do kliknięcia „Wyślij” (tryb Uzupełnij)
 	const EVEN = 180;                   // o tyle sekund najwyżej różnią się powroty poziomów w jednym zestawie
@@ -70,10 +70,18 @@
 	const wiosek = n => (n === 1 ? 'wioska' : n % 10 >= 2 && n % 10 <= 4 && !(n % 100 >= 12 && n % 100 <= 14) ? 'wioski' : 'wiosek');
 	const villagesText = n => `${fmt(n)} ${tx(wiosek(n), n === 1 ? 'village' : 'villages')}`;
 	// Godzina według czasu gry; powrót następnego dnia ma dopisek „jutro”
+	// Polskie światy: przesunięcie strefy serwera (Warszawa) na daną chwilę, także po zmianie czasu; inne: to, co podaje gra
+	const zoneFormat = (() => { try { return PL ? new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Warsaw', hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }) : null; } catch (e) { return null; } })();
+	const shiftAt = t => {
+		if (!zoneFormat) { return Number(window.server_utc_diff) || 0; }
+		const p = {}, whole = Math.floor(t / 60) * 60;
+		zoneFormat.formatToParts(whole * 1000).forEach(x => { p[x.type] = Number(x.value); });
+		return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) / 1000 - whole;
+	};
 	const clock = sec => {
-		const shift = Number(window.server_utc_diff) || 0;
-		const at = new Date((serverNow() + sec + shift) * 1000), day = t => Math.floor((t + shift) / 86400);
-		const days = day(serverNow() + sec) - day(serverNow());
+		const now = serverNow(), then = now + sec;
+		const at = new Date((then + shiftAt(then)) * 1000), day = t => Math.floor((t + shiftAt(t)) / 86400);
+		const days = day(then) - day(now);
 		return (days === 1 ? tx('jutro ', 'tomorrow ') : days > 1 ? tx(`za ${days} dni `, `in ${days} days `) : '') + String(at.getUTCHours()).padStart(2, '0') + ':' + String(at.getUTCMinutes()).padStart(2, '0');
 	};
 	const sitterParam = () =>
@@ -273,7 +281,9 @@
 		const pause = async () => { if (performance.now() - lastPause > 50) { await new Promise(done => setTimeout(done, 0)); lastPause = performance.now(); } };
 
 		// targetSec ustawione → najwięcej łupu z powrotem najpóźniej po tym czasie; brak → najwięcej łupu na godzinę (w zakresie `range`)
-		async function search(pool, targetSec, range) {
+		// fracs (tylko z targetSec): jakie części zestawu wracającego dokładnie po targetSec sprawdzić; mniejszy zestaw wraca
+		// wcześniej, ale stać na niego więcej wiosek
+		async function search(pool, targetSec, range, fracs = [1]) {
 			let tooShort = false, tooSmall = false, tooBig = false;
 			const poolLevels = levels.filter(id => pool.some(x => x.free.includes(id))).reverse();
 			const make = (lv, m, sc) => {
@@ -297,9 +307,9 @@
 			const tryMix = (lv, m, sc) => {
 				let best = null;
 				for (const f of targetSec ? factors : [1]) {
-					const size = targetSec ? scaleFor(lv, m, f) : sc;
+					const size = targetSec ? scaleFor(lv, m, f) * sc : sc;
 					const got = size ? rate(lv, make(lv, m, size)) : null;
-					if (got && (!best || got.score > best.score)) { best = got; best.m = m.map(n => n * size); }
+					if (got && (!best || got.score > best.score)) { best = got; best.m = m.map(n => n * size); best.frac = sc; }
 				}
 				return best;
 			};
@@ -310,8 +320,8 @@
 				const lv = poolLevels.filter((_, i) => mask & (1 << i));
 				for (const m of mixes) {
 					let best = null;
-					for (let k = 0; k <= (targetSec ? 0 : 30); k++) {
-						const got = tryMix(lv, m, 0.02 * Math.pow(50, k / 30));   // 0,02 … 1 wojsk tej mieszanki
+					for (let k = 0; k < (targetSec ? fracs.length : 31); k++) {
+						const got = tryMix(lv, m, targetSec ? fracs[k] : 0.02 * Math.pow(50, k / 30));   // 0,02 … 1 wojsk tej mieszanki
 						if (got && (!best || got.score > best.score)) { best = got; }
 					}
 					if (best) { top.push(best); }
@@ -326,13 +336,14 @@
 				for (const jump of [0.25, 0.08, 0.025, 0.008]) {
 					for (let better = true, round = 0; better && round < 12; round++) {
 						better = false;
-						for (let k = targetSec ? 0 : -1; k < U; k++) {
+						for (let k = -1; k < U; k++) {
 							for (const dir of [1 + jump, 1 / (1 + jump), 0]) {
 								if (k < 0 && !dir) { continue; }
 								const cur = top[n].m, min = jump * Math.max(...cur) * 0.1;
 								const m = cur.map((v, i) => (k >= 0 && i !== k ? v : dir > 1 && !v ? min : v * dir));
 								if (!m.some(v => v > 0)) { continue; }
-								const got = tryMix(top[n].lv, m, 1);
+								// z targetSec wielkość całego zestawu to część zestawu „dokładnie na czas” (najwyżej 1)
+								const got = tryMix(top[n].lv, m, !targetSec ? 1 : k < 0 ? Math.min(1, top[n].frac * dir) : top[n].frac);
 								if (got && got.score > top[n].score * 1.00001) { top[n] = got; better = true; }
 							}
 						}
@@ -344,7 +355,7 @@
 			// śladowe ilości jednostki (np. 2 topory) tylko zaśmiecają zestaw: bez niej, jeśli wynik prawie się nie zmienia
 			for (let k = 0; found && k < U; k++) {
 				if (!found.m[k] || found.m[k] * carry[k] > sum(found.m, carry) * 0.03) { continue; }
-				const got = tryMix(found.lv, found.m.map((v, i) => (i === k ? 0 : v)), 1);
+				const got = tryMix(found.lv, found.m.map((v, i) => (i === k ? 0 : v)), targetSec ? found.frac : 1);
 				if (got && got.score > found.score * 0.995) { found = got; }
 			}
 			if (found) { await topUp(found, rate); }
@@ -403,7 +414,7 @@
 		} else if (settings.mode === 'time') {
 			if (settings.hoursValid === false) { throw tx('Nieprawidłowy czas. Wpisz liczbę godzin i minut, razem najwyżej 24 godziny.', 'Invalid time. Enter the number of hours and minutes, 24 hours at most.'); }
 			limit = settings.hours * 3600;
-			const got = await search(active, limit);
+			const got = await search(active, limit, null, [1, 0.85, 0.7, 0.55, 0.42, 0.3, 0.2, 0.12, 0.06]);
 			best = got.found;
 			if (!best) {
 				throw got.tooShort && !got.tooBig && !got.tooSmall
@@ -496,7 +507,7 @@
 
 	// ---------- Kolejne kroki (1 kliknięcie = 1 akcja) ----------
 
-	const isPlan = p => !!p && Number.isFinite(p.time) && Array.isArray(p.templates) && p.templates.every(t => t && t.units && t.optionId && t.secs) && !!p.cf &&
+	const isPlan = p => !!p && Number.isFinite(p.time) && Array.isArray(p.templates) && p.templates.every(t => t && t.units && typeof t.units === 'object' && Object.keys(t.units).every(u => SCAV_UNITS.includes(u) && Number.isInteger(t.units[u]) && t.units[u] >= 0) && [1, 2, 3, 4].includes(t.optionId) && t.secs && typeof t.secs === 'object' && Object.values(t.secs).every(n => Number.isFinite(n) && n > 0)) && !!p.cf &&
 		Number.isInteger(p.at) && p.at >= 0 && Array.isArray(p.droppedUnits) && Array.isArray(p.skippedLevels) && Array.isArray(p.steps) && p.steps.length > 0 && p.steps.every(x => x && Number.isInteger(x.page) && Array.isArray(x.ids) && p.templates[x.tpl]);
 	function loadPlan() {
 		const plan = storageGet('plan3');
