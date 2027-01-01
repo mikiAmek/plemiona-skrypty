@@ -1,5 +1,5 @@
 /*
- * Planer Monet v1.9.9
+ * Planer Monet v1.9.10
  * Autor: Mavionis
  *
  * Przegląd > Budynki: uruchom skrypt. (Na innym ekranie przenosi do Przeglądu > Budynki ze wszystkimi wioskami.)
@@ -20,7 +20,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer Monet', 'Coin Planner (Planer Monet)');
-	const VERSION = 'v1.9.9';
+	const VERSION = 'v1.9.10';
 	const NS = 'PlanerMonet';
 	const PALACE_REQ = { main: 20, smith: 20, market: 10 };
 	const REQ_NAMES = tx({ main: 'Ratusz', smith: 'Kuźnia', market: 'Rynek' }, { main: 'Headquarters', smith: 'Smithy', market: 'Market' });
@@ -98,6 +98,7 @@
 	function readVillages() {
 		const table = $('#buildings_table');
 		const list = [];
+		let read = 0;
 		table.find('.quickedit-vn').each(function () {
 			const qe = $(this);
 			const id = Number(qe.data('id'));
@@ -106,7 +107,9 @@
 			const m = label.text().match(/\((\d{1,3})\|(\d{1,3})\)\s*[A-Z]\d+\s*$/);
 			if (!id || !m) { return; }
 			const row = table.find('tr#v_' + id);
-			const lvl = b => parseInt((row.length ? row.find('td.b_' + b) : table.find(`td.building_${b}.village_${id}`)).first().text(), 10) || 0;
+			const cell = b => (row.length ? row.find('td.b_' + b) : table.find(`td.building_${b}.village_${id}`)).first();
+			const lvl = b => parseInt(cell(b).text(), 10) || 0;
+			if (cell('main').length) { read++; }   // Ratusz ma każda wioska: brak tej komórki = nieodczytane poziomy
 			const queue = $(`#building_order_${id}, ul.orders_${id}`);
 			list.push({
 				id, name, x: Number(m[1]), y: Number(m[2]),
@@ -114,6 +117,7 @@
 				palace: lvl('snob') > 0, queuedPalace: queue.find('img[src*="buildings/snob"]').length > 0
 			});
 		});
+		if (list.length && !read) { throw tx('nie odczytałem poziomów budynków z tej strony.', 'could not read the building levels from this page.'); }
 		return list;
 	}
 
@@ -361,7 +365,8 @@
 			};
 			storageSet('ustawienia', cur);
 			try { 
-				plan = analyse(villages, Object.assign({}, cur, { max: byMax() ? max : null }));
+				const key = JSON.stringify([cur.skip, cur.far, byMax() ? max : null, cur.by, cur.useQueued]);
+				if (key !== redraw.key) { plan = analyse(villages, Object.assign({}, cur, { max: byMax() ? max : null })); redraw.key = key; }   // „Bonus flagi” nie zmienia planu, tylko tabelę
 				const unknown = nameMatcher(cur.skip, villages).unknown;
 				$(`#${NS}_out`).html((unknown.length ? `<p style="color:#b00;margin:6px 0 0 0">${tx('Nie znaleziono wioski', 'Village not found')}: ${esc(unknown.join(', '))}</p>` : '') + results(plan, cur));
 			}
@@ -495,7 +500,8 @@
 			notify(`${NAME}: ${tx(`nie widzę tabeli budynków – odśwież stronę i uruchom skrypt ponownie.`, `buildings table not found – reload the page and run the script again.`)}`, 'ErrorMessage');
 			return;
 		}
-		const villages = readVillages();
+		let villages;
+		try { villages = readVillages(); } catch (ex) { notify(`${NAME}: ${typeof ex === 'string' ? ex : ex.message}`, 'ErrorMessage'); return; }
 		if (!villages.length) { notify(`${NAME}: ${tx(`nie znalazłem wiosek w tabeli budynków.`, `no villages found in the buildings table.`)}`, 'ErrorMessage'); return; }
 		loadSpeed().then(() => render(loadSettings(), villages));
 	}
