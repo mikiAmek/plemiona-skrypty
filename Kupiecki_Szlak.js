@@ -1,5 +1,5 @@
 /*
- * Kupiecki Szlak v3.4.5
+ * Kupiecki Szlak v3.5.0
  * Autor: Mavionis
  *
  * KROK 1 – Przeglądy > Produkcja: uruchom skrypt, ustaw i kliknij „Opracuj plan”.
@@ -11,6 +11,7 @@
  * Skrypt nigdy sam nie wysyła wezwań (1 kliknięcie = 1 wezwanie). Plan jest ważny 30 minut.
  * Zapytania do gry: Produkcja, Transporty, ekran Wezwij następnej wioski i raz prędkość świata (interface.php).
  * Ustawienia i plan są tylko w przeglądarce (localStorage), osobno dla każdego konta.
+ * Działa w wersji gry na komputer i na telefonie (także w aplikacji).
  * Teksty: po polsku na polskich światach, po angielsku na pozostałych.
  */
 
@@ -31,7 +32,7 @@
 	}
 
 	const NAME = tx('Kupiecki Szlak', 'Merchant Route (Kupiecki Szlak)');
-	const VERSION = 'v3.4.5';
+	const VERSION = 'v3.5.0';
 	const NS = 'Zbieracz_Surowcow'; // wewnętrzny klucz zapisu – bez zmian, żeby ustawienia graczy się nie skasowały
 	const MERCHANT_CAPACITY = 1000;
 	const PLAN_TTL = 30 * 60 * 1000;
@@ -138,8 +139,32 @@
 		return (p && p.possible && !p.active) ? tx(' Ten widok wymaga Konta Premium.', ' This page requires a Premium Account.') : '';
 	}
 
+	const villageName = link => { const label = $(link).find('.quickedit-label'); return (label.attr('data-text') || label.text()).trim(); };
+
+	// Wersja na telefon: każda wioska w osobnej ramce zamiast wiersza tabeli
+	function parseMobileProduction(page) {
+		return page.find('.overview-container-item').get().map(box => {
+			const tile = $(box), link = tile.find('.quickedit-vn')[0];
+			const coords = (tile.find('.quickedit-label').text().match(/\d{1,3}\|\d{1,3}/g) || []).pop();
+			if (!link || !coords) { return null; }
+			const [x, y] = coords.split('|').map(Number);
+			return {
+				id: String(link.dataset.id),
+				name: villageName(link),
+				points: toNumber(tile.find('.overview_tile_header').children('span').last().text()),
+				coords: { x, y },
+				resources: RES_CLASSES.map(cls => toNumber(tile.find('.resource-row .res.m' + cls + ', .resource-row .res.' + cls).first().text())),
+				capacity: toNumber(tile.find('.icon.ressources').parent().text()),
+				tradersFree: toNumber(tile.find('.trader_img').parent().text().split('/')[0])
+			};
+		}).filter(Boolean);
+	}
+
 	function parseProduction(html, allowEmpty) {
-		const table = $('<div>').append($.parseHTML(html)).find('#production_table')[0];
+		const page = $('<div>').append($.parseHTML(html));
+		const table = page.find('#production_table')[0];
+		const mobile = table ? [] : parseMobileProduction(page);
+		if (mobile.length) { return mobile; }
 		if (!table) { throw tx('Nie odczytałem Produkcji. Odśwież stronę i sprawdź, czy jesteś zalogowany.', 'Could not read the Production overview. Reload the page and check that you are logged in.') + premiumHint(); }
 
 		const villages = [];
@@ -159,18 +184,15 @@
 				: RES_CLASSES.map(cls => toNumber($(row.cells[3]).find('.res.' + cls + ', .' + cls).first().text()));
 			const capacity = toNumber($(row.cells[4]).text());
 			const traders = $(row.cells[5]).text().split('/').map(toNumber);
-			const labelEl = $(link).find('.quickedit-label');
-			const name = (labelEl.attr('data-text') || labelEl.text()).trim();
 
 			villages.push({
 				id: String(link.dataset.id),
-				name,
+				name: villageName(link),
 				points: toNumber($(row.cells[2]).text()),
 				coords: { x, y },
 				resources,
 				capacity,
-				tradersFree: traders[0] || 0,
-				tradersAll: traders[1] || 0
+				tradersFree: traders[0] || 0
 			});
 		}
 		if (!villages.length && !allowEmpty) { throw tx('Nie znalazłem żadnej wioski w Produkcji.', 'No villages found in the Production overview.'); }
@@ -187,14 +209,16 @@
 		let unknown = 0;
 		for (let i = 1; i < table.rows.length; i++) {
 			const cells = table.rows[i].cells;
-			if (cells.length < 9) { continue; } // wiersz sumy / nagłówek
-			const link = $(cells[4]).find('a[href*="id="]')[0];
+			// komputer: osobne kolumny; telefon: 6 kolumn, w czwartej wioska pochodzenia, a pod nią docelowa
+			const mobile = cells.length === 6;
+			if (!mobile && cells.length < 9) { continue; } // wiersz sumy / nagłówek
+			const link = mobile ? $(cells[3]).find('a[href*="id="]').last()[0] : $(cells[4]).find('a[href*="id="]')[0];
 			if (!link) { continue; }
 			const id = String(new URL(link.href, location.origin).searchParams.get('id'));
 			if (!incoming[id]) { incoming[id] = [0, 0, 0]; }
 
-			$(cells[8]).find('.nowrap').each(function () {
-				const icon = $(this).find('.icon.header')[0];
+			$(cells[mobile ? 5 : 8]).find('.nowrap').each(function () {
+				const icon = $(this).find('.icon.header, .icon.mheader')[0];
 				if (!icon) { return; }
 				let index = RES_CLASSES.findIndex(cls => icon.classList.contains(cls));
 				if (index === -1) { index = RES_NAMES.indexOf(icon.title); } // jak w Dysponencie: po tytule ikony
@@ -481,10 +505,11 @@
 
 	// ---------- Panel w Przeglądzie produkcji ----------
 
+	const isMobile = () => !!window.mobile || !$('#content_value').length;
+	const resIcon = (cls, text = '') => (isMobile() ? `<span class="icon mheader ${cls}"> </span>${text}` : `<span class="res ${cls}" style="padding-left:18px">${text}</span>`);
 	function resInputs(prefix, values) {
 		return RES_CLASSES.map((cls, i) =>
-			`<span class="res ${cls}" style="padding-left:18px"></span>` +
-			`<input id="${NS}_${prefix}_${i}" type="number" min="0" style="width:75px" value="${values[i]}"> `
+			`<span class="${NS}_in">${resIcon(cls)}<input id="${NS}_${prefix}_${i}" type="number" min="0" style="width:75px" value="${values[i]}"></span> `
 		).join('');
 	}
 
@@ -524,7 +549,28 @@
 
 		const html = `
 		<div id="${NS}" class="vis vis_item" style="margin-bottom:10px;padding:8px">
-			<style>#${NS} label{display:inline;margin:0;float:none}#${NS} input,#${NS} select{vertical-align:middle}</style>
+			<style>#${NS} label{display:inline;margin:0;float:none}#${NS} input,#${NS} select{vertical-align:middle}
+				@media (max-width:640px){
+					#${NS}{max-width:calc(100vw - 14px);box-sizing:border-box;padding:6px!important;overflow-wrap:anywhere}
+					#${NS},#${NS} table.vis td,#${NS} table.vis th{font-size:13px;line-height:18px}
+					#${NS} table.vis td,#${NS} table.vis th{padding:3px 4px;height:auto}
+					#${NS} small{font-size:12px}
+					#${NS}_settings table.vis td:first-child{width:74px!important}
+					#${NS} input[type=text],#${NS} input[type=number]{box-sizing:border-box;width:56px!important;height:28px;min-height:0;margin:1px 0;padding:0 3px;font-size:14px}
+					#${NS} #${NS}_far_h,#${NS} #${NS}_far_min{width:34px!important}
+					#${NS} input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+					#${NS} input[type=radio],#${NS} input[type=checkbox]{width:18px;height:18px;min-width:0;margin:0 4px 0 0}
+					#${NS} select{max-width:100%;font-size:14px}
+					#${NS}_settings table.vis{table-layout:fixed}
+					#${NS}_targetId{width:100%}
+					#${NS} label{display:inline-block}
+					#${NS} h3{font-size:16px}
+					#${NS}_toggleSettings{white-space:nowrap}
+					#${NS} .${NS}_in{white-space:nowrap}
+					#${NS}_planBox{max-height:none!important}
+					#${NS}_planBox td,#${NS}_planBox th+th{white-space:nowrap}
+					#${NS}_planBox tr>:first-child{white-space:normal;padding-left:6px!important}
+				}</style>
 			<h3 style="margin:0 0 6px 0">${NAME} <small>${VERSION}</small>
 				<a href="#" id="${NS}_toggleSettings" style="font-size:11px;font-weight:normal;margin-left:10px">${tx('Ukryj ustawienia', 'Hide settings')}</a></h3>
 			<p style="margin:0 0 8px 0">${tx('Wiosek', 'Villages')}: <b>${villages.length}</b>, ${tx('spichlerze', 'Warehouses')}: ${fmt(Math.min(...caps))} – ${fmt(Math.max(...caps))},
@@ -580,7 +626,7 @@
 			<div id="${NS}_plan" style="margin-top:8px"></div>
 		</div>`;
 
-		$('#content_value').prepend(html);
+		$($('#content_value').length ? '#content_value' : '#mobileContent').first().prepend(html);
 
 		// Pola oraz godziny i minuty to jedno ustawienie: zmiana jednego przelicza drugie; sekund się nie wpisuje
 		panelState.far = settings.maxDistance;
@@ -789,7 +835,7 @@
 			const v = byId[id];
 			return v ? `${$('<div>').text(v.name).html()} (${v.coords.x}|${v.coords.y})` : id;
 		};
-		const resCells = a => a.map((n, i) => `<td><span class="res ${RES_CLASSES[i]}" style="padding-left:18px">${fmt(n)}</span></td>`).join('');
+		const resCells = a => a.map((n, i) => `<td>${resIcon(RES_CLASSES[i], fmt(n))}</td>`).join('');
 
 		const length = (tr, s) => distance(byId[tr.origin].coords, byId[s.destination].coords);
 		const trip = (tr, s) => (minPerField ? travelTime(length(tr, s)) : oneDecimal(length(tr, s)) + ' ' + fieldsWord(length(tr, s)));
@@ -847,18 +893,18 @@
 
 	// ---------- Ekran Rynek > Wezwij ----------
 
-	// <tr class="supply_location" data-village="ID">: pola resource[ID][wood|stone|iron], checkbox select-village,
+	// Wiersz (komputer) albo ramka (telefon) .supply_location, data-village="ID": pola resource[ID][wood|stone|iron], checkbox select-village,
 	// data-res = surowce wioski, .traders = wolni/wszyscy kupcy (gra poprawia je po wysłaniu)
 	function getCallRows() {
 		const rows = {};
-		$('#village_list tr.supply_location').each(function () {
+		$('#village_list .supply_location').each(function () {
 			const tr = $(this), id = String(tr.attr('data-village'));
 			const checkbox = tr.find('input[name="select-village"]')[0];
 			const fields = RES_CLASSES.map(res => tr.find(`input[name="resource[${id}][${res}]"]`)[0]);
 			if (!checkbox || fields.some(f => !f)) { return; }
 			rows[id] = {
 				tr, checkbox, fields,
-				resources: fields.map(f => Number($(f).closest('td').data('res')) || 0),
+				resources: fields.map(f => Number($(f).closest('[data-res]').data('res')) || 0),
 				traders: toNumber(tr.find('.traders').text().split('/')[0])
 			};
 		});
@@ -868,7 +914,7 @@
 	// Pokazuje pola z kwotami zaznaczonej wioski albo jej surowce, gdy nie jest zaznaczona (tak jak gra)
 	function showFields(row, on) {
 		row.fields.forEach(field => {
-			$(field).toggleClass('hide_toggle', !on).prop('disabled', !on).closest('td').find('.res').first().toggleClass('hide_toggle', on);
+			$(field).toggleClass('hide_toggle', !on).prop('disabled', !on).closest('[data-res]').find('.res').toggleClass('hide_toggle', on);
 		});
 	}
 	function clearRow(row) {
@@ -899,16 +945,21 @@
 		const html = await load(callUrl(plan));
 		const doc = $('<div>').append($.parseHTML(html)); // bez wykonywania skryptów strony
 		const newForm = doc.find('form[name="call-resources"]')[0];
+		if (!newForm && !plan.sent && /"buildings":\{[^}]*"market":"?0"?[,}]/.test(html)) { return 'no market'; }   // poziom Rynku z danych gry
 		if (!newForm) { throw tx('Nie wczytałem ekranu Wezwij. Odśwież stronę i spróbuj ponownie.', 'Could not load the Request page. Reload the page and try again.') + premiumHint(); }
 		const oldForm = $('form[name="call-resources"]')[0];
-		if (!oldForm) { throw tx('Nie znalazłem formularza Wezwij na tej stronie.', 'The request form was not found on this page.'); }
+		if (!oldForm) {
+			notify(NAME + ': ' + tx('otwieram stronę Wezwij, tam kliknij skrypt jeszcze raz.', 'opening the Request page, click the script again there.'), 'InfoMessage');
+			location.href = callUrl(plan);
+			return 'reload';
+		}   // np. otwarta jest wioska bez Rynku
 		$(oldForm).replaceWith(newForm);
 		if (String(formVillage()) !== String(plan.summons[0].destination)) {
 			throw tx('Wczytałem formularz innej wioski, więc przerywam. Odśwież stronę.', 'The loaded form belongs to another village, so I stopped. Reload the page.');
 		}
 		// gra nie obsługuje podmienionego formularza, więc zaznaczanie wiosek robimy sami; wysyła go sama przeglądarka
 		$(newForm).on('change', 'input[name="select-village"]', function () {
-			const row = getCallRows()[String($(this).closest('tr').attr('data-village'))];
+			const row = getCallRows()[String($(this).closest('.supply_location').attr('data-village'))];
 			if (row) { showFields(row, this.checked); }
 		}).on('change', 'input[name="select-all"], .select-all-trigger', function () {
 			const on = this.checked;
@@ -916,10 +967,15 @@
 		});
 
 		const cell = doc.find('#menu_row2_village');
-		const target = (cell.text().trim() || 'ID ' + plan.summons[0].destination) + ' ' + cell.closest('tr').find('b.nowrap').first().text().trim();
+		const target = cell.length ? cell.text().trim() + ' ' + cell.closest('tr').find('b.nowrap').first().text().trim() : villageLabel(html, plan);
 		$('#' + NS + '_banner').remove();
 		$(newForm).before(`<div id="${NS}_banner" class="info_box" style="margin:5px 0"><div class="content"><b>${NAME}:</b> ` +
 			`${tx('wezwanie do wioski', 'request to village')} <b>${$('<div>').text(target).html()}</b></div></div>`);
+		return 'ready';
+	}
+	// Nazwa wioski z danych gry w kodzie strony (na telefonie nie ma jej w nagłówku)
+	function villageLabel(html, plan) {
+		try { return JSON.parse('"' + html.match(/"display_name":"((?:[^"\\]|\\.)*)"/)[1] + '"'); } catch (e) { return 'ID ' + plan.summons[0].destination; }
 	}
 
 	// Jakiej części wiosek ubyło kupców albo surowców od kliknięcia (wioska bez wolnych kupców znika z listy); 0 = wezwanie nie poszło
@@ -956,7 +1012,7 @@
 			const fresh = performance.timeOrigin > plan.sentAt && plan.sent.every(c => rows[c.id]);
 			let share = fresh ? sentShare(rows, plan.sent) : 0;
 			if (!share) {
-				await loadCallFormFor(plan);
+				if (await loadCallFormFor(plan) !== 'ready') { return; }
 				if (changed()) { return; }
 				share = sentShare(getCallRows(), plan.sent);
 			}
@@ -977,8 +1033,15 @@
 		// 2. Wypełniamy następne, najwyżej tym, co wioski mają teraz
 		const summon = plan.summons[0];
 		const ids = summon.transports.map(tr => String(tr.origin));
-		await loadCallFormFor(plan);
-		if (changed()) { return; }
+		const loaded = await loadCallFormFor(plan);
+		if (loaded === 'reload' || changed()) { return; }
+		if (loaded === 'no market') {
+			const more = plan.summons.length > 1;
+			plan.summons.shift(); save(); resetForm();
+			notify(NAME + ': ' + tx('ta wioska nie ma Rynku, więc pomijam jej wezwanie.', 'this village has no Market, so its request is skipped.') +
+				(more ? tx(' Kliknij skrypt, wypełni następne.', ' Click the script to fill in the next one.') : tx(' To było ostatnie wezwanie z planu.', ' It was the last request of the plan.')) + (unsure ? unsureText : ''));
+			return;
+		}
 		const rows = getCallRows();
 		let filled = 0, reduced = 0;
 		for (const tr of summon.transports) {
@@ -994,7 +1057,7 @@
 		if (!filled) {
 			plan.summons.shift(); save(); resetForm();
 			notify(NAME + ': ' + tx('wioski z tego wezwania nie mają już surowców albo kupców, więc je pomijam.', 'the villages of this request have no resources or merchants left, so it is skipped.') +
-				(left ? tx(' Kliknij skrypt, wypełni następne.', ' Click the script to fill in the next one.') : ''));
+				(left ? tx(' Kliknij skrypt, wypełni następne.', ' Click the script to fill in the next one.') : '') + (unsure ? unsureText : ''));
 			return;
 		}
 
@@ -1050,7 +1113,6 @@
 		if (isProd) {
 			if ($('#' + NS).length) { $('#' + NS).remove(); return; } // drugie kliknięcie chowa panel
 			notify(NAME + ': ' + tx('wczytuję wioski…', 'loading villages…'), 'InfoMessage', 1500);
-			if (!$('#content_value').length) { throw tx('Uruchom skrypt w wersji gry na komputer.', 'Run the script in the desktop version of the game.'); }
 			const settings = loadSettings();
 			const [villages] = await Promise.all([fetchVillages(), loadSpeed()]);
 			renderPanel(villages, settings);
