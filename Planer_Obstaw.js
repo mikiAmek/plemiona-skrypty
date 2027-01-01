@@ -178,8 +178,8 @@
 			for (const u of units.filter(x => inPlan[x] && v.cap[x] > v.send[x])) {
 				const lack = minSend - d(v);
 				if (lack <= 0) { break; }
-				const least = Math.ceil(lack / w[u]);
-				for (let n = least; n <= Math.min(least + maxW, v.cap[u] - v.send[u]); n++) {
+				const room = v.cap[u] - v.send[u], least = Math.min(Math.ceil(lack / w[u]), room);   // gdy jednej jednostki nie starcza, resztę dołoży następna
+				for (let n = least; n <= Math.min(least + maxW, room); n++) {
 					let rest = n * w[u];
 					const taken = [];
 					for (const x of donors) {

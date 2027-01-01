@@ -473,8 +473,10 @@
 			summons[t.destination].transports.push({ origin: t.origin, amounts: t.amounts, relay: t.relay });
 		}
 		const total = x => x.transports.reduce((t, tr) => t + sum3(tr.amounts), 0);
-		// Gdy gracz nie ustawił własnego minimum, wezwanie mniejsze niż ładunek jednego kupca nie jest warte kliknięć
-		const worth = x => settings.minTransport > 0 || total(x) >= MERCHANT_CAPACITY || x.transports.some(tr => tr.relay);
+		// Gdy gracz nie ustawił własnego minimum, pomijamy wezwania drobne: poniżej ładunku jednego kupca i poniżej 5% spichlerza celu
+		// (na młodym koncie z małymi spichlerzami kilkaset surowców to już prawdziwa dostawa)
+		const tiny = x => total(x) < Math.min(MERCHANT_CAPACITY, ((byId[String(x.destination)] || {}).capacity || 0) * 0.05);
+		const worth = x => settings.minTransport > 0 || !tiny(x) || x.transports.some(tr => tr.relay);
 		// Najpierw wioski, które dostają najwięcej
 		return Object.values(summons).filter(worth).sort((a, b) => total(b) - total(a) || Number(a.destination) - Number(b.destination));
 	}
@@ -699,6 +701,7 @@
 		const setFillTo = mode => {
 			fillToMode = mode;
 			autoFillTo(villages, mode, $('#' + NS + '_countIncoming').is(':checked')).forEach((v, i) => $('#' + NS + '_fillTo_' + i).val(v));
+			$('#' + NS + '_fillAvg').attr('title', autoFillTo(villages, 'avg', $('#' + NS + '_countIncoming').is(':checked')).map(fmt).join(' / '));
 			showModeInfo();
 			$('#' + NS + '_fillTo_0').trigger('change');
 		};
@@ -756,7 +759,7 @@
 				const summons = createPlan(fresh, s);
 				renderPlan(summons, fresh, s);
 				const now = new Date();
-				$('#' + NS + '_plan').prepend(`<small>${tx('Dane z godziny', 'Data from')} ${now.toLocaleTimeString(tx('pl-PL', 'en-GB'), { timeZone: 'Europe/Warsaw' })}.</small>`);
+				$('#' + NS + '_plan').prepend(`<small>${tx('Dane z godziny', 'Data from')} ${now.toLocaleTimeString(tx('pl-PL', 'en-GB'), PL ? { timeZone: 'Europe/Warsaw' } : undefined)}.</small>`);
 				if (summons.length) {
 					savePlan(summons, planGuard(fresh, s));
 					planReady = true;

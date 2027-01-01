@@ -462,7 +462,7 @@
 		return groups.map(g => {
 			const last = g[g.length - 1];
 			const from = last.key ? ` ${tx('z', 'from')} ${last.key}` : '';
-			const pick = (text, name, info) => `<a href="#" class="${NS}_ownpick" data-time="${esc(noMs(text))}" data-info="${esc(info)}">${name}</a>`;
+			const pick = (text, name, info) => `<a href="#" class="${NS}_ownpick" data-time="${esc(noMs(text))}" data-ms="${Math.floor(last.t / 1000) * 1000}" data-info="${esc(info)}">${name}</a>`;
 			if (g.length > 1) {
 				return `${pick(last.text, `${tx('Kareta', 'Noble train')} (${g.length})${from} – ${tx('ostatni szlachcic', 'last noble')} ${noMs(last.text.slice(11))}`, TRAIN_INFO)} <small>${last.text.slice(0, 10)}</small>`;
 			}
@@ -486,6 +486,7 @@
 		}
 		state.ldate = splitLanding(noMs(train.text))[0]; state.dateManual = true; state.info = TRAIN_INFO;
 		state.fromTrain = true;
+		exactLanding[noMs(train.text)] = Math.floor(train.t / 1000) * 1000;
 		return Object.assign({}, s, { landing: noMs(train.text), fromTrain: true });
 	}
 	function render(state) {
@@ -673,6 +674,7 @@
 		$('#' + NS).on('input', `#${NS}_incomings`, fillFromIncomings);
 		$('#' + NS).on('click', `.${NS}_ownpick`, function (e) {
 			e.preventDefault();
+			if (Number($(this).attr('data-ms')) > 0) { exactLanding[String($(this).data('time')).trim()] = Number($(this).attr('data-ms')); }   // ten atak, nie inny o tej samej godzinie
 			const [d, tm] = splitLanding(String($(this).data('time')));
 			$(`#${NS}_ldate`).val(d); $(`#${NS}_ltime`).val(noZeroMs(tm));
 			state.ldate = d; state.dateManual = true; state.fromTrain = false;
@@ -791,9 +793,9 @@
 			: nobles > 1 ? tx(`Żadna wioska nie ma ${nobles} szlachciców z eskortą (${escortText(s) || '0'} na każdego następnego).`, `No village has ${nobles} nobles with escort (${escortText(s) || '0'} for each further one).`)
 			: nobles === 1 ? tx('Żadna wioska nie ma szlachcica z tymi wojskami.', 'No village has a noble with these troops.')
 			: !klin && s.minPop > 0 ? tx('Żadna wioska nie ma tylu wojsk.', 'No village has that many troops.') : tx('Żadna wioska nie ma tych wojsk.', 'No village has these troops.');
-		const lateNow = () => (all.length ? lateInfo(all.map(r => r.cmd.send), rows.length, landing, klin) : '');
+		const lateNow = live => (all.length ? lateInfo(all.map(r => r.cmd.send), live ? $(`#${NS} .pk-cmd`).length : rows.length, landing, klin) : '');
 		const late = `<span class="pk-lateinfo">${lateNow()}</span>`;
-		tick.late = lateNow;   // te godziny przesuwają się z czasem, tick() odświeża je co minutę
+		tick.late = () => lateNow(true);   // te godziny przesuwają się z czasem, tick() odświeża je co minutę
 		if (!rows.length) { out.html(`<p style="margin:0"><b>${none}</b>${late}${state.unread ? ' ' + notes[0] : ''}</p>`); return; }
 		out.html(`<p style="margin:0 0 4px 0">${tx('Zdążą wioski', 'Villages in time')}: <b class="pk-count">${rows.length}</b> ${tx('z', 'of')} ${all.length} · ${tx('wejście', 'arrival')} <b>${fmtFull(landing)}</b>${late} · <a href="#" id="${NS}_bb">[${tx('rozpiska BB', 'BB code list')}]</a></p>
 			<div id="${NS}_bbbox" style="display:none;margin:4px 0"><textarea rows="5" style="width:98%" readonly></textarea><br>
