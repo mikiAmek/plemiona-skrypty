@@ -1,5 +1,5 @@
 /*
- * Planer v2.10.4
+ * Planer v2.10.5
  * Autor: Mavionis
  *
  * Uruchom na stronie informacji o wiosce celu albo w oknie własnej wioski (Przegląd wioski) – wtedy celem jest ta
@@ -31,7 +31,7 @@
 	const PL = typeof game_data !== 'undefined' && /^pl(?:[_-]|$)/i.test(game_data.locale || game_data.market || '');
 	const tx = (pl, en) => (PL ? pl : en);
 	const NAME = tx('Planer', 'Attack Planner (Planer)');
-	const VERSION = 'v2.10.4';
+	const VERSION = 'v2.10.5';
 	const NS = 'PlanerAtakow';
 	const UNITS = ['spear', 'sword', 'axe', 'archer', 'spy', 'light', 'marcher', 'heavy', 'ram', 'catapult', 'knight', 'snob'];
 	const TROOPS = UNITS.filter(n => n !== 'snob');   // szlachciców ustawia osobne pole z liczbą
@@ -69,7 +69,26 @@
 	const PAGE_DIFF = (typeof server_utc_diff !== 'undefined' ? Number(server_utc_diff) : 3600) * 1000;
 	const localDiff = ms => -new Date(ms).getTimezoneOffset() * 60000;
 	const SAME_ZONE = localDiff(nowMs()) === PAGE_DIFF;
-	const utcDiff = ms => (SAME_ZONE ? localDiff(ms) : PAGE_DIFF);
+	// Polskie światy: przesunięcie liczymy dla strefy serwera (Warszawa) na daną chwilę, niezależnie od strefy urządzenia.
+	// Używamy tego tylko, gdy zgadza się z tym, co podaje gra (albo gra nie podaje nic).
+	const warsawDiff = (() => {
+		if (!PL) { return null; }
+		try {
+			const f = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Warsaw', hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' });
+			const cache = {};
+			const diff = ms => {
+				const key = Math.floor(ms / 900000);   // zmiana czasu wypada o pełnej godzinie
+				if (cache[key] === undefined) {
+					const p = {};
+					f.formatToParts(key * 900000).forEach(x => { p[x.type] = Number(x.value); });
+					cache[key] = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - key * 900000;
+				}
+				return cache[key];
+			};
+			return typeof server_utc_diff === 'undefined' || diff(nowMs()) === PAGE_DIFF ? diff : null;
+		} catch (e) { return null; }
+	})();
+	const utcDiff = ms => (warsawDiff ? warsawDiff(ms) : SAME_ZONE ? localDiff(ms) : PAGE_DIFF);
 	function fmtTime(ms, withDate) {
 		const d = new Date(ms + utcDiff(ms));
 		const t = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}:${pad(d.getUTCMilliseconds(), 3)}`;
@@ -87,8 +106,12 @@
 		const [day, month, year, hour, minute, sec] = m.slice(1, 7).map(x => Number(x || 0));
 		if (hour > 23 || minute > 59 || sec > 59 || new Date(Date.UTC(year, month - 1, day)).getUTCDate() !== day || month < 1 || month > 12) { return null; }
 		const clock = Date.UTC(year, month - 1, day, hour, minute, sec, m[7] ? Number(m[7].padEnd(3, '0')) : 0);
-		return clock - utcDiff(clock - utcDiff(clock));
+		const t = clock - utcDiff(clock - utcDiff(clock));
+		return t + utcDiff(t) === clock ? t : null;   // godzina, której nie ma (noc zmiany czasu na letni)
 	}
+	// Ataki odczytane ze strony mają dokładny czas z gry; tekst „31.10 02:30” w noc zmiany czasu pasuje do dwóch chwil
+	const exactLanding = {};
+	const landingMs = text => (Object.prototype.hasOwnProperty.call(exactLanding, String(text).trim()) ? exactLanding[String(text).trim()] : parseLanding(text));
 	// „27.11.2026 20:15:30:250” ↔ ['27.11.2026', '20:15:30:250']
 	const splitLanding = text => { const m = String(text || '').trim().match(/^(\S+)\s+(\S+)$/); return m ? [m[1], m[2]] : ['', String(text || '').trim()]; };
 	const todayStr = (plusDays = 0) => {   // dni liczone po kalendarzu, bo doba zmiany czasu ma 23 albo 25 godzin
@@ -100,7 +123,7 @@
 	// done = gracz wyszedł z okienka; w trakcie pisania zmieniamy tylko to, co jest już jednoznaczne
 	function fullTime(raw, done) {
 		let text = String(raw).trim();
-		if (/^\d{1,6}$/.test(text) && (done || text.length === 4 || text.length === 6)) {
+		if (/^\d{1,6}$/.test(text) && text.length !== 5 && (done || text.length === 4 || text.length === 6)) {
 			if (text.length % 2) { text = '0' + text; }
 			text = text.padEnd(6, '0').match(/../g).join(':');
 		}
@@ -195,7 +218,8 @@
 			const end = Number($(this).find('[data-endtime]').attr('data-endtime')), ms = (txt.match(/:\d{2}:\d{2}:?(\d{3})/) || [])[1];
 			const text = end > 0 ? fmtTime(end * 1000 + Number(ms || 0), true) : relativeTime(txt);
 			if (!text) { return; }
-			const t = parseLanding(text);
+			const t = end > 0 ? end * 1000 + Number(ms || 0) : parseLanding(text);
+			if (end > 0 && !(exactLanding[noMs(text)] <= t)) { exactLanding[noMs(text)] = Math.floor(t / 1000) * 1000; }
 			if (t !== null) { list.push({ t, text, key: '', name: $.trim($(this).find('.quickedit-label').text()) }); }
 		});
 		$('#content_value tr').each(function () {
@@ -256,7 +280,7 @@
 	}
 	// zapamiętana godzina: w Klinie tylko dla tej samej wioski i gdy jeszcze nie minęła; w Ataku miniona → ta sama godzina dziś albo jutro
 	function freshLanding(s, targetId) {
-		const [, time] = splitLanding(s.landing), past = !(parseLanding(s.landing) > nowMs());
+		const [, time] = splitLanding(s.landing), past = !(landingMs(s.landing) > nowMs());
 		if (s.mode === 'klin') {
 			const other = s.klinFor !== targetId, preset = other ? startPreset('klin', s.preset) : s.preset;
 			return past || other ? Object.assign({}, s, { preset, landing: '', dayPicked: false, fromTrain: false }) : s;
@@ -324,19 +348,21 @@
 			return (String($(this).attr('src') || '').match(/unit_([a-z]+)/) || [])[1] || null;   // także „unit_ram@2x.webp” w aplikacji na telefonie
 		}).get();
 		const villages = [];
+		let unread = 0;   // wioski z Przeglądu, których nie udało się odczytać
 		table.find('tbody').each(function () {
 			const qe = $(this).find('.quickedit-vn').first();
 			const m = qe.find('.quickedit-label').text().match(/\((\d{1,3})\|(\d{1,3})\)\s*([A-Z]\d+)\s*$/);
+			if (qe.length && !m) { unread++; }
 			if (!qe.length || !m) { return; }
 			const units = {};
-			$(this).find('tr').first().find('td.unit-item').each(function (i) { if (cols[i]) { units[cols[i]] = parseInt($(this).text(), 10) || 0; } });
+			$(this).find('tr').first().find('td.unit-item').each(function (i) { if (cols[i]) { units[cols[i]] = num($.trim($(this).text()), 0); } });
 			const label = qe.find('.quickedit-label');
 			villages.push({ id: Number(qe.data('id')), name: String(label.attr('data-text') || '').trim(), x: +m[1], y: +m[2], continent: m[3], units });
 		});
 		const groups = doc.find('.group-menu-item').map(function () {
 			return { id: String($(this).data('group-id')), name: $(this).text().replace(/[[\]<>]/g, '').trim() };
 		}).get();
-		return { villages, groups };
+		return { villages, groups, unread };
 	}
 
 	// ---------- Obliczenia ----------
@@ -697,7 +723,7 @@
 		return sent[n] ? `<td class="num pk-off" title="${tx('w wiosce', 'in the village')}: ${have}">${sent[n]}</td>` : `<td class="num ${have ? 'pk-rest' : 'pk-zero'}">${have}</td>`;
 	}).join('');
 	// otwarte ataki (dla celu, godziny i trybu) – pamiętane, bo klik otwiera Plac i strona z listą znika
-	const openedKey = state => `${state.target.id}_${parseLanding(state.s.landing)}_${state.s.mode}`;
+	const openedKey = state => `${state.target.id}_${landingMs(state.s.landing)}_${state.s.mode}`;
 	const openedList = state => [].concat((storageGet('otwarte') || {})[openedKey(state)] || []);
 	function markOpened(state, id) {
 		const all = storageGet('otwarte') || {}, key = openedKey(state), list = openedList(state);
@@ -733,7 +759,7 @@
 		const villages = state.villages.filter(v => v.x !== target.x || v.y !== target.y);   // z wioski celu nie da się wysłać do niej samej
 		const out = $(`#${NS}_out`);
 		if (state.message) { out.html(state.message); return; }
-		const landing = parseLanding(s.landing);
+		const landing = landingMs(s.landing);
 		// w trakcie wpisywania godziny lista zostaje przygaszona, żeby strona nie skakała
 		const typing = landing === null && out.find('.pk-list').length > 0 && [`${NS}_ltime`, `${NS}_ldate`].includes((document.activeElement || {}).id);
 		out.toggleClass('pk-wait', typing);
@@ -755,6 +781,7 @@
 			: nobles === 1 ? tx('Atak ze szl.', 'Attack + noble') : tx(`Kareta (${nobles})`, `Noble train (${nobles})`);
 		// tylko uwagi, które chronią przed złą wysyłką
 		const notes = [];
+		if (state.unread) { notes.push(`<b>${tx(`Nie odczytałem ${state.unread === 1 ? '1 wioski' : state.unread + ' wiosek'} z Przeglądu wojsk.`, `${state.unread} ${state.unread === 1 ? 'village' : 'villages'} could not be read from the troops overview.`)}</b>`); }
 		if (klin) {
 			notes.push(tx('Wyślij jako <b>Wsparcie</b>.', 'Send as <b>Support</b>.'));
 			if (all.some(r => r.cmd.units.knight)) { notes.push(tx('Z rycerzem godzina zgadza się tylko dla Wsparcia.', 'With a paladin the time is right only for Support.')); }
@@ -764,8 +791,10 @@
 			: nobles > 1 ? tx(`Żadna wioska nie ma ${nobles} szlachciców z eskortą (${escortText(s) || '0'} na każdego następnego).`, `No village has ${nobles} nobles with escort (${escortText(s) || '0'} for each further one).`)
 			: nobles === 1 ? tx('Żadna wioska nie ma szlachcica z tymi wojskami.', 'No village has a noble with these troops.')
 			: !klin && s.minPop > 0 ? tx('Żadna wioska nie ma tylu wojsk.', 'No village has that many troops.') : tx('Żadna wioska nie ma tych wojsk.', 'No village has these troops.');
-		const late = all.length ? lateInfo(all.map(r => r.cmd.send), rows.length, landing, klin) : '';
-		if (!rows.length) { out.html(`<p style="margin:0"><b>${none}</b>${late}</p>`); return; }
+		const lateNow = () => (all.length ? lateInfo(all.map(r => r.cmd.send), rows.length, landing, klin) : '');
+		const late = `<span class="pk-lateinfo">${lateNow()}</span>`;
+		tick.late = lateNow;   // te godziny przesuwają się z czasem, tick() odświeża je co minutę
+		if (!rows.length) { out.html(`<p style="margin:0"><b>${none}</b>${late}${state.unread ? ' ' + notes[0] : ''}</p>`); return; }
 		out.html(`<p style="margin:0 0 4px 0">${tx('Zdążą wioski', 'Villages in time')}: <b class="pk-count">${rows.length}</b> ${tx('z', 'of')} ${all.length} · ${tx('wejście', 'arrival')} <b>${fmtFull(landing)}</b>${late} · <a href="#" id="${NS}_bb">[${tx('rozpiska BB', 'BB code list')}]</a></p>
 			<div id="${NS}_bbbox" style="display:none;margin:4px 0"><textarea rows="5" style="width:98%" readonly></textarea><br>
 				<small>${tx('Skopiowane do schowka (jeśli przeglądarka pozwoliła).', 'Copied to the clipboard (if the browser allowed it).')}</small></div>
@@ -782,6 +811,10 @@
 		let removed = false;
 		tick.second = second;
 		$(`#${NS}_clock`).text(noMs(fmtTime(now)));
+		if (Math.floor(now / 60000) !== tick.minute) {
+			tick.minute = Math.floor(now / 60000);
+			if (tick.late) { $(`#${NS} .pk-lateinfo`).html(tick.late()); }
+		}
 		$(`#${NS} .pk-cmd`).each(function () {
 			const left = Number(this.dataset.send) - now;
 			if (!all && left > 60000 && this.dataset.shown) { return; }
@@ -820,7 +853,7 @@
 		// kareta na własną wioskę: od razu Klin z gotową godziną (na cudzej wiosce mogą to być własne ataki, więc trybu nie zmieniamy)
 		const owner = ($('#content_value a[href*="screen=info_player"]').first().attr('href') || '').match(/[?&]id=(\d+)/);
 		const own = target.own || (owner && owner[1] === String(game_data.player.id));
-		const state = { target, speeds, villages: data.villages, groups: data.groups };
+		const state = { target, speeds, villages: data.villages, groups: data.groups, unread: data.unread };
 		const s = freshLanding(target.own || (own && findTrain()) ? switchMode(saved, 'klin', target.id) : saved, target.id);
 		syncDate(state, s);
 		render(Object.assign(state, { s: s.mode === 'klin' ? fillTrain(state, s) : s }));
