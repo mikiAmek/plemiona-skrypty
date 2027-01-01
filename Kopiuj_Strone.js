@@ -1,5 +1,5 @@
 /*
- * Kopiuj Stronę v1.0.7
+ * Kopiuj Stronę v1.0.8
  * Autor: Mavionis
  *
  * Kopiuje do schowka dane otwartej strony gry, żeby gracz mógł je sam wkleić do planera plemienia
@@ -29,7 +29,7 @@
 	'use strict';
 
 	const NAME = 'Kopiuj Stronę';
-	const VERSION = 'v1.0.7';
+	const VERSION = 'v1.0.8';
 	const FORMAT = 'nexus-page-v1';
 	const NS = 'KopiujStrone';
 	const TOKEN = /((?:[?&](?:amp;)?|\\u0026)(?:h|csrf|hash)=)[^&"'\s<>#\\]*/gi;  // tokeny w adresach
@@ -339,7 +339,9 @@
 		const area = document.createElement('textarea');
 		area.value = text;
 		area.setAttribute('readonly', '');
-		area.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0';
+		// szerokie pole poza ekranem: w polu 1 px przeglądarka łamie tekst co znak i duża kopia trwa za długo
+		area.setAttribute('wrap', 'off');
+		area.style.cssText = 'position:fixed;top:0;left:-9999px;width:2000px;height:100px;white-space:pre;overflow:hidden;opacity:0';
 		document.body.appendChild(area);
 		try {
 			area.select();
