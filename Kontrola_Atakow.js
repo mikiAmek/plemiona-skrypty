@@ -1,5 +1,5 @@
 /*
- * Kontrola Ataków v1.3.5
+ * Kontrola Ataków v1.3.6
  * Autor: Mavionis
  *
  * Dla lidera plemienia: zbiera ataki, które gracze sami udostępnili (Ustawienia > Dzielenie się komendami),
@@ -20,7 +20,7 @@
 	'use strict';
 
 	const NAME = 'Kontrola Ataków';
-	const VERSION = 'v1.3.5';
+	const VERSION = 'v1.3.6';
 	const SCHEMA = 'nexus-attack-check-v1';
 	const NS = 'KontrolaAtakow';
 
@@ -138,7 +138,7 @@
 			if (type !== 'attack' || !Number.isSafeInteger(id) || id < 1 || !time) { unreadable++; return; }
 			if (commands.has(id)) { if (commands.get(id).arrival !== time.arrival) { unreadable++; } return; }
 			const images = [...row.querySelectorAll('.icon-container img, [data-command-id] img')].map(img => img.getAttribute('src') || '');
-			const hasIcon = name => images.some(src => src.includes(`/command/${name}.`));
+			const hasIcon = name => images.some(src => src.includes(`/command/${name}.`) || src.includes(`/command/${name}@`));   // także „snob@2x.webp” w aplikacji
 			const size = images.map(src => (src.match(/attack_(small|medium|large)\b/) || [])[1]).find(Boolean) || null;
 			const label = clean((row.querySelector('.quickedit-label') || row).textContent);
 			// link ma „type=other” także przy własnych rozkazach; własny ma ikonkę zmiany nazwy i nie ma ikony plemiennej
@@ -295,7 +295,7 @@
 	function targetHtml(t) {
 		const list = t.commands.filter(FILTERS[state.filter].test);
 		if (!list.length && state.filter !== 'all') { return ''; }
-		const info = [`ataki: ${t.commands.length}`, ...(t.cancelled.length ? [`wycofane: ${t.cancelled.length}`] : []), `stan z ${formatTime(t.checkedAt + serverOffset()).slice(6, 14)}`].join(' · ');
+		const info = [`ataki: ${t.listFound ? t.commands.length : '?'}`, ...(t.cancelled.length ? [`wycofane: ${t.cancelled.length}`] : []), `stan z ${formatTime(t.checkedAt + serverOffset()).slice(6, 14)}`].join(' · ');
 		return `<div class="ka-target" data-coord="${t.coord}">
 			<div class="ka-title"><b>${t.coord}</b><span class="ka-muted">${info}</span><a href="#" class="ka-recheck">Wczytaj ponownie</a></div>
 			${t.incomplete ? '<div class="ka-error" style="padding:3px 8px">Nie udało się odczytać wszystkich rozkazów – może ich być więcej.</div>' : ''}
