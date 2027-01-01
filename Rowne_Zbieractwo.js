@@ -73,7 +73,7 @@
 	// Polskie światy: przesunięcie strefy serwera (Warszawa) na daną chwilę, także po zmianie czasu; inne: to, co podaje gra
 	const zoneFormat = (() => { try { return PL ? new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Warsaw', hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }) : null; } catch (e) { return null; } })();
 	const shiftAt = t => {
-		if (!zoneFormat) { return Number(window.server_utc_diff) || 0; }
+		if (!zoneFormat || !Number.isFinite(t)) { return Number(window.server_utc_diff) || 0; }
 		const p = {}, whole = Math.floor(t / 60) * 60;
 		zoneFormat.formatToParts(whole * 1000).forEach(x => { p[x.type] = Number(x.value); });
 		return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) / 1000 - whole;
@@ -283,7 +283,9 @@
 		// targetSec ustawione → najwięcej łupu z powrotem najpóźniej po tym czasie; brak → najwięcej łupu na godzinę (w zakresie `range`)
 		// fracs (tylko z targetSec): jakie części zestawu wracającego dokładnie po targetSec sprawdzić; mniejszy zestaw wraca
 		// wcześniej, ale stać na niego więcej wiosek
-		async function search(pool, targetSec, range, fracs = [1]) {
+		async function search(pool, targetSec, range, fracs) {
+			const exact = !fracs;   // bez fracs: tylko zestaw wracający dokładnie po targetSec (jak dotąd)
+			if (exact) { fracs = [1]; }
 			let tooShort = false, tooSmall = false, tooBig = false;
 			const poolLevels = levels.filter(id => pool.some(x => x.free.includes(id))).reverse();
 			const make = (lv, m, sc) => {
@@ -336,7 +338,7 @@
 				for (const jump of [0.25, 0.08, 0.025, 0.008]) {
 					for (let better = true, round = 0; better && round < 12; round++) {
 						better = false;
-						for (let k = -1; k < U; k++) {
+						for (let k = targetSec && exact ? 0 : -1; k < U; k++) {
 							for (const dir of [1 + jump, 1 / (1 + jump), 0]) {
 								if (k < 0 && !dir) { continue; }
 								const cur = top[n].m, min = jump * Math.max(...cur) * 0.1;
@@ -414,8 +416,10 @@
 		} else if (settings.mode === 'time') {
 			if (settings.hoursValid === false) { throw tx('Nieprawidłowy czas. Wpisz liczbę godzin i minut, razem najwyżej 24 godziny.', 'Invalid time. Enter the number of hours and minutes, 24 hours at most.'); }
 			limit = settings.hours * 3600;
-			const got = await search(active, limit, null, [1, 0.85, 0.7, 0.55, 0.42, 0.3, 0.2, 0.12, 0.06]);
-			best = got.found;
+			// dwa przebiegi: zestaw dokładnie na czas (jak dotąd) i zestawy mniejsze, na które stać więcej wiosek; wygrywa większy łup
+			const got = await search(active, limit);
+			const part = await search(active, limit, null, [0.8, 0.6, 0.42, 0.28, 0.16, 0.08]);
+			best = part.found && (!got.found || part.found.score > got.found.score) ? part.found : got.found;
 			if (!best) {
 				throw got.tooShort && !got.tooBig && !got.tooSmall
 					? tx('Ten czas jest za krótki. Minimum to ok. ', 'This time is too short. The minimum is about ') + fmtTime(Math.min(...levels.map(id => duration(data.options[id], 0)))) + '.'

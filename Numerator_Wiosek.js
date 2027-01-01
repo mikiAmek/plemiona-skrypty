@@ -877,12 +877,14 @@ function init(){
  try{saved=get('settings',null)}catch(e){broken=e}
  settings={...DEFAULTS,...(saved||{})};
  // Po aktualizacji z 1.3.4 bez zapisanych ustawień zostaje jej domyślny format „Wioska 001”
- if(!saved&&!localStorage.getItem(prefix+'book136')&&(localStorage.getItem(prefix+'backups')||localStorage.getItem(prefix+'plan')))settings.style='textnr';
+ const from134=!saved&&!localStorage.getItem(prefix+'book136')&&(localStorage.getItem(prefix+'backups')||localStorage.getItem(prefix+'plan'));
+ if(from134)settings.style='textnr';
  for(const k of ['style','firstLetter','digits','mode','gap','origin','point','text','pattern'])find(k).value=settings[k];
  find('policy').value=settings.policy||(settings.keep===false?'reset':'keep');
  loadPoints(settings);
  zlist=Array.isArray(settings.zlist)&&settings.zlist.length&&settings.zlist.every(z=>z&&'KRP*'.includes(z.type))?settings.zlist:rulesToZones(settings.rules);
- drawZones();sync();invalidate();if(broken)message(broken);try{listCopies()}catch(e){message(e)}
+ drawZones();sync();invalidate();if(from134)try{put('settings',getSettings())}catch{} // format z 1.3.4 zostaje na stałe, także po samym Podglądzie
+ if(broken)message(broken);try{listCopies()}catch(e){message(e)}
  find('info').textContent=document.querySelectorAll('.quickedit-vn').length+tx(' wiosek • grupa gry ',' villages • game group ')+(String(activeGroup??'')||tx('bieżąca','current'));
 }
 const resetBtn=document.createElement('button');resetBtn.type='button';resetBtn.className='btn';resetBtn.textContent=tx('Wyczyść ustawienia','Reset settings');
