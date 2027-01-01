@@ -1,5 +1,5 @@
 /*
- * Kupiecki Szlak v3.5.0
+ * Kupiecki Szlak v3.5.1
  * Autor: Mavionis
  *
  * KROK 1 – Przeglądy > Produkcja: uruchom skrypt, ustaw i kliknij „Opracuj plan”.
@@ -32,7 +32,7 @@
 	}
 
 	const NAME = tx('Kupiecki Szlak', 'Merchant Route (Kupiecki Szlak)');
-	const VERSION = 'v3.5.0';
+	const VERSION = 'v3.5.1';
 	const NS = 'Zbieracz_Surowcow'; // wewnętrzny klucz zapisu – bez zmian, żeby ustawienia graczy się nie skasowały
 	const MERCHANT_CAPACITY = 1000;
 	const PLAN_TTL = 30 * 60 * 1000;
@@ -124,6 +124,7 @@
 			if (typeof saved[key] !== typeof DEFAULTS[key]) { continue; }
 			if (Array.isArray(DEFAULTS[key]) && (!Array.isArray(saved[key]) || saved[key].length !== 3)) { continue; }
 			if (Array.isArray(saved[key]) && !saved[key].every(n => Number.isFinite(n) && n >= 0)) { continue; }
+			if (typeof saved[key] === 'number' && !(Number.isFinite(saved[key]) && saved[key] >= 0)) { continue; }
 			settings[key] = saved[key];
 		}
 		return settings;
@@ -374,7 +375,8 @@
 			for (const receiver of ordered) {
 				const lack = need(receiver, levelFn);
 				if (sum3(lack) <= 0) { continue; }
-				const dist = v => distance(v.coords, receiver.village.coords);
+				const dists = new Map(sources.map(({ v }) => [v.id, distance(v.coords, receiver.village.coords)]));
+				const dist = v => dists.get(v.id);
 				// przy wyrównywaniu najpierw wioski, które mają najwięcej potrzebnego surowca (co 25% spichlerza), a z podobnych najbliższe;
 				// od dawców zawsze najbliższe
 				const fullness = Object.fromEntries(sources.map(({ v }) => [v.id, settings.useDonors ? 0 : Math.floor(4 * Math.max(...[0, 1, 2].map(i => lack[i] > 0 ? state[v.id].present[i] / v.capacity : 0)))]));
@@ -470,23 +472,35 @@
 			if (!summons[t.destination]) { summons[t.destination] = { destination: t.destination, transports: [] }; }
 			summons[t.destination].transports.push({ origin: t.origin, amounts: t.amounts, relay: t.relay });
 		}
-		return Object.values(summons);
+		const total = x => x.transports.reduce((t, tr) => t + sum3(tr.amounts), 0);
+		// Gdy gracz nie ustawił własnego minimum, wezwanie mniejsze niż ładunek jednego kupca nie jest warte kliknięć
+		const worth = x => settings.minTransport > 0 || total(x) >= MERCHANT_CAPACITY || x.transports.some(tr => tr.relay);
+		// Najpierw wioski, które dostają najwięcej
+		return Object.values(summons).filter(worth).sort((a, b) => total(b) - total(a) || Number(a.destination) - Number(b.destination));
 	}
 
-	function savePlan(summons) {
-		storageSet('plan', { timestamp: Date.now(), summons });
+	// Ile ma zostać w wiosce źródłowej przy wypełnianiu wezwania (stan mógł się zmienić po opracowaniu planu)
+	function planGuard(villages, settings) {
+		const s = effective(settings), isDonor = donorTest(s);
+		return { traders: s.tradersSafeguard || 0, reserve: (s.reserve || [0, 0, 0]).slice(), donorKeep: s.donorKeep.slice(), donors: villages.filter(isDonor).map(v => String(v.id)) };
+	}
+	const isGuard = g => g === undefined || (!!g && Number.isFinite(g.traders) && g.traders >= 0 && isAmounts(g.reserve) && isAmounts(g.donorKeep) && Array.isArray(g.donors));
+
+	function savePlan(summons, guard) {
+		storageSet('plan', { timestamp: Date.now(), summons, guard });
 		if (!storageGet('plan')) { throw tx('Brak miejsca w pamięci przeglądarki, więc nie zapisałem planu.', 'No space left in the browser storage, so the plan was not saved.'); }
 	}
 
 	const isAmounts = a => Array.isArray(a) && a.length === 3 && a.every(n => Number.isFinite(n) && n >= 0);
 	const isSent = c => !!c && !!c.id && isAmounts(c.amounts) && isAmounts(c.resources) && Number.isFinite(c.traders);
-	const isPlan = p => !!p && (p.sent === undefined || (Array.isArray(p.sent) && p.sent.length > 0 && p.sent.every(isSent))) && Number.isFinite(p.timestamp) && Array.isArray(p.summons) && p.summons.length > 0 &&
+	const isPlan = p => !!p && isGuard(p.guard) && (p.touched === undefined || Number.isFinite(p.touched)) && (p.sent === undefined || (Array.isArray(p.sent) && p.sent.length > 0 && p.sent.every(isSent))) && Number.isFinite(p.timestamp) && Array.isArray(p.summons) && p.summons.length > 0 &&
 		p.summons.every(x => x && x.destination && Array.isArray(x.transports) && x.transports.length && x.transports.every(t => t && t.origin && isAmounts(t.amounts)));
 	let planExpired = false;
 	function loadPlan() {
 		const plan = storageGet('plan');
 		if (!isPlan(plan)) { return null; }
-		if (Date.now() - plan.timestamp > PLAN_TTL) {
+		const age = Date.now() - Math.max(plan.timestamp, plan.touched || 0);   // 30 minut od ostatniego wezwania
+		if (age > PLAN_TTL || age < -60000) {
 			storageRemove('plan');
 			planExpired = true;
 			return null;
@@ -494,7 +508,7 @@
 		return plan;
 	}
 	const noPlanMessage = () => NAME + ': ' + (planExpired
-		? tx('plan wygasł (jest ważny 30 minut). Opracuj nowy w Przeglądy > Produkcja.', 'the plan has expired (it is valid for 30 minutes). Create a new one in Overviews > Production.')
+		? tx('plan wygasł (jest ważny 30 minut od ostatniego wezwania). Opracuj nowy w Przeglądy > Produkcja.', 'the plan has expired (it is valid for 30 minutes after the last request). Create a new one in Overviews > Production.')
 		: tx('nie ma planu. Uruchom skrypt w Przeglądy > Produkcja.', 'there is no plan. Run the script in Overviews > Production.'));
 	const errorText = ex => (typeof ex === 'string' ? ex : ex instanceof Error ? ex.message : tx('gra nie odpowiedziała. Spróbuj ponownie.', 'the game did not respond. Try again.'));
 
@@ -517,9 +531,9 @@
 	const panelState = { fillToMode: () => 'manual' };
 
 	// Wartości „Uzupełniaj do” liczone z aktualnych danych dla trybów automatycznych
-	const autoFillTo = (villages, mode) => {
+	const autoFillTo = (villages, mode, countIncoming = true) => {
 		if (mode === 'avg') {
-			return [0, 1, 2].map(i => Math.floor(villages.reduce((t, v) => t + v.resources[i] + v.incoming[i], 0) / villages.length));
+			return [0, 1, 2].map(i => Math.floor(villages.reduce((t, v) => t + v.resources[i] + (countIncoming ? v.incoming[i] : 0), 0) / villages.length));
 		}
 		const max = Math.max(...villages.map(v => v.capacity));
 		return [max, max, max];
@@ -533,10 +547,10 @@
 		// Pierwsze uruchomienie (same zera): od razu średnia albo „do pełna”, żeby cel nigdy nie był pusty.
 		if (!settings.fillTo.some(x => x > 0)) { settings.fillToMode = effective(settings).mode === 'single' ? 'full' : 'avg'; }
 		if (settings.fillToMode === 'avg' || settings.fillToMode === 'full') {
-			settings.fillTo = autoFillTo(villages, settings.fillToMode);
+			settings.fillTo = autoFillTo(villages, settings.fillToMode, settings.countIncoming);
 		}
 		panelState.fillToMode = () => settings.fillToMode; // do czasu podpięcia przycisków
-		const avg = [0, 1, 2].map(i => Math.floor(villages.reduce((sum, v) => sum + v.resources[i] + v.incoming[i], 0) / villages.length));
+		const avg = autoFillTo(villages, 'avg', settings.countIncoming);
 		const esc = t => $('<div>').text(t).html();
 
 		const targetOptions = villages
@@ -626,7 +640,7 @@
 			<div id="${NS}_plan" style="margin-top:8px"></div>
 		</div>`;
 
-		$($('#content_value').length ? '#content_value' : '#mobileContent').first().prepend(html);
+		$($('#content_value').length ? '#content_value' : $('#mobileContent').length ? '#mobileContent' : 'body').first().prepend(html);
 
 		// Pola oraz godziny i minuty to jedno ustawienie: zmiana jednego przelicza drugie; sekund się nie wpisuje
 		panelState.far = settings.maxDistance;
@@ -684,7 +698,7 @@
 		const showModeInfo = () => $('#' + NS + '_fillAvgInfo').text(MODE_INFO[fillToMode] || '');
 		const setFillTo = mode => {
 			fillToMode = mode;
-			autoFillTo(villages, mode).forEach((v, i) => $('#' + NS + '_fillTo_' + i).val(v));
+			autoFillTo(villages, mode, $('#' + NS + '_countIncoming').is(':checked')).forEach((v, i) => $('#' + NS + '_fillTo_' + i).val(v));
 			showModeInfo();
 			$('#' + NS + '_fillTo_0').trigger('change');
 		};
@@ -696,8 +710,10 @@
 		[['donorMinCapacity', 'donorByStorage'], ['donorMinPoints', 'donorByPoints']].forEach(([field, box]) => $('#' + NS + '_' + field).on('input', () => $('#' + NS + '_' + box).prop('checked', true)));
 		// wybór wioski z listy od razu włącza „do jednej”
 		$('#' + NS + '_targetId').on('change', function () {
-			if (this.value) { $(`input[name=${NS}_mode][value=single]`).prop('checked', true).trigger('change'); }
+			const single = $(`input[name=${NS}_mode][value=single]`);
+			if (this.value && !single.prop('checked')) { single.prop('checked', true).trigger('change'); }
 		});
+		$('#' + NS + '_countIncoming').on('change', () => { if (fillToMode === 'avg') { setFillTo('avg'); } });
 		$('#' + NS + '_fillAvg').on('click', () => setFillTo('avg'));
 		$('#' + NS + '_fillMax').on('click', () => setFillTo('full'));
 		// ręczna zmiana liczby wyłącza automatyczną aktualizację
@@ -732,7 +748,7 @@
 				$('#' + NS + '_incomingWarning').html(warningHtml(fresh));
 				if (s.fillToMode === 'avg' || s.fillToMode === 'full') {
 					// średnia / do pełna z aktualnych danych (surowce i spichlerze mogły się zmienić)
-					s.fillTo = autoFillTo(fresh, s.fillToMode);
+					s.fillTo = autoFillTo(fresh, s.fillToMode, s.countIncoming);
 					if (s.priorityAuto) { s.priorityLevel = s.fillTo.map(x => Math.floor(x / 2)); }
 					s.fillTo.forEach((v, i) => $('#' + NS + '_fillTo_' + i).val(v));
 					storageSet('settings', s);
@@ -740,9 +756,9 @@
 				const summons = createPlan(fresh, s);
 				renderPlan(summons, fresh, s);
 				const now = new Date();
-				$('#' + NS + '_plan').prepend(`<small>${tx('Dane z godziny', 'Data from')} ${now.toLocaleTimeString(tx('pl-PL', 'en-GB'))}.</small>`);
+				$('#' + NS + '_plan').prepend(`<small>${tx('Dane z godziny', 'Data from')} ${now.toLocaleTimeString(tx('pl-PL', 'en-GB'), { timeZone: 'Europe/Warsaw' })}.</small>`);
 				if (summons.length) {
-					savePlan(summons);
+					savePlan(summons, planGuard(fresh, s));
 					planReady = true;
 					// po opracowaniu planu chowamy ustawienia, żeby plan był od razu widoczny
 					$('#' + NS + '_settings').hide();
@@ -987,6 +1003,7 @@
 		if (!$('#' + NS + '_banner').length) { return; }   // formularz gry, nie nasz
 		$('form[name=call-resources]').find(':submit, .btn').off('click.' + NS);
 		Object.values(getCallRows()).forEach(clearRow);
+		$('#' + NS + '_banner').remove();
 	}
 	function savePlanState(plan) { if (plan.summons.length) { storageSet('plan', plan); } else { storageRemove('plan'); } }
 
@@ -1002,7 +1019,7 @@
 			notify(NAME + ': ' + tx('plan zmienił się w międzyczasie, np. w drugiej karcie. Kliknij skrypt jeszcze raz.', 'the plan has changed in the meantime, e.g. in another tab. Click the script again.'));
 			return true;
 		};
-		const save = () => { savePlanState(plan); seen = planText(); };
+		const save = () => { plan.touched = Date.now(); savePlanState(plan); seen = planText(); };
 
 		// 1. Ostatnio kliknięte wezwanie skreślamy dopiero, gdy naprawdę poszło
 		let repeated = false, unsure = false;
@@ -1046,8 +1063,9 @@
 		let filled = 0, reduced = 0;
 		for (const tr of summon.transports) {
 			const row = rows[String(tr.origin)];
-			const have = row ? tr.amounts.map((n, i) => Math.min(n, row.resources[i])) : [0, 0, 0];
-			const sum = have[0] + have[1] + have[2], carry = row ? row.traders * MERCHANT_CAPACITY : 0;
+			const g = plan.guard, keep = !g ? [0, 0, 0] : g.donors.includes(String(tr.origin)) ? g.donorKeep : g.reserve;
+			const have = row ? tr.amounts.map((n, i) => Math.max(0, Math.min(n, row.resources[i] - keep[i]))) : [0, 0, 0];
+			const sum = have[0] + have[1] + have[2], carry = row ? Math.max(0, row.traders - (g ? g.traders : 0)) * MERCHANT_CAPACITY : 0;
 			const amounts = sum > carry ? have.map(n => Math.floor(n * carry / sum)) : have;
 			if (amounts.some((n, i) => n < tr.amounts[i])) { reduced++; }
 			if (amounts.some(n => n > 0)) { fillRow(row, amounts); filled++; }
@@ -1108,7 +1126,7 @@
 		// bo gra nie zawsze ma mode=prod w adresie – pamięta ostatnio wybrany przegląd.
 		const isProd = game_data.screen === 'overview_villages';
 		const isCall = game_data.screen === 'market' &&
-			(game_data.mode === 'call' || /[?&]mode=call(&|$)/.test(location.href));
+			(game_data.mode === 'call' || /[?&]mode=call(&|$)/.test(location.href) || $('form[name="call-resources"]').length > 0);
 
 		if (isProd) {
 			if ($('#' + NS).length) { $('#' + NS).remove(); return; } // drugie kliknięcie chowa panel
