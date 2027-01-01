@@ -1,5 +1,5 @@
 /*
- * Licznik Fejków v1.1.0
+ * Licznik Fejków v1.1.1
  * Autor: Mavionis
  *
  * Przegląd → Rozkazy → Ataki: liczy wysłane fejki, czyli ataki z małą liczbą taranów i katapult.
@@ -16,7 +16,7 @@
 (function () {
 	'use strict';
 
-	const VERSION = 'v1.1.0';
+	const VERSION = 'v1.1.1';
 	const NS = 'LicznikFejkow';
 	const KEEP_DAYS = 30;                // tyle dni trzymamy pojedyncze ataki; starsze zostają tylko jako liczby dzienne
 	const DAY = 86400000;
@@ -182,7 +182,8 @@
 		return opt.length ? { name: clean(opt.text()), all: /(^|group=)0(&|$)/.test(opt.val()) } : null;
 	}
 
-	function render(s, log, attacks, now, saved) {
+	// unread: ile ataków ma nieodczytane wojsko (atak zawsze ma wojsko, więc suma 0 to błąd odczytu)
+	function render(s, log, attacks, now, saved, unread) {
 		$('#' + NS).remove();
 		$('#' + NS + '_css').remove();
 		$('head').append(`<style id="${NS}_css">
@@ -221,6 +222,7 @@
 			<div id="${NS}" class="vis vis_item">
 				<div class="head"><h3>${NAME} <small>${VERSION}</small></h3>${group ? `<span>${tx('Grupa', 'Group')}: <b>${esc(group.name)}</b></span>` : ''}</div>
 				${partial ? `<div class="ln"><b class="warn">${tx('Uwaga:', 'Note:')}</b> ${tx('nowe fejki liczę tylko z tej grupy wiosek. Wybierz w grze wszystkie i uruchom skrypt jeszcze raz.', 'new fakes are counted only from this village group. Choose all villages in the game and run the script again.')}</div>` : ''}
+				${unread ? `<div class="ln"><b class="warn">${tx('Uwaga:', 'Note:')}</b> ${tx(`nie umiem odczytać wojska z ${unread === 1 ? '1 ataku' : fmt(unread) + ' ataków'}, więc tym razem niczego nie doliczam.`, `the troops of ${fmt(unread)} ${unread === 1 ? 'attack' : 'attacks'} could not be read, so nothing is added this time.`)}</div>` : ''}
 				${saved ? '' : `<div class="ln"><b class="warn">${tx('Uwaga:', 'Note:')}</b> ${tx('przeglądarka nie zapisała licznika, bo brakuje miejsca albo pamięć jest wyłączona.', 'the browser could not save the counter: its storage is full or turned off.')}</div>`}
 				<div id="${NS}_out"></div>
 				<div class="ln set">${tx('Fejk to atak, który ma', 'A fake is an attack with')} <span class="nw"><input type="text" inputmode="numeric" id="${NS}_siegeMin" value="${s.siegeMin}" aria-label="${tx('Najmniej taranów i katapult', 'Fewest rams and catapults')}"> –
@@ -296,8 +298,9 @@
 		const now = serverNow(), loaded = now - Math.round(performance.now()), group = activeGroup();
 		const speeds = await unitSpeeds();
 		const s = loadSettings(), attacks = readAttacks(loaded), log = loadLog(now);
-		updateLog(log, attacks, speeds, s, now, loaded, !group || group.all);
-		render(s, log, attacks, now, storageSet('log', log));
+		const unread = attacks.filter(c => !totalOf(c)).length;
+		if (!unread) { updateLog(log, attacks, speeds, s, now, loaded, !group || group.all); }
+		render(s, log, attacks, now, unread ? true : storageSet('log', log), unread);
 	}
 
 	const since = Date.now() - (window[NS + '_lastRun'] || 0);
