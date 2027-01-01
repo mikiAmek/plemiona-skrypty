@@ -1,5 +1,5 @@
 /*
- * Planer Obstaw v1.6.1
+ * Planer Obstaw v1.6.2
  *
  * Plac → Masowe wsparcie: planuje obstawę z wielu wiosek tak, żeby wojska wyszły z nich równo,
  * i wpisuje kolejne partie do formularza gry. Na profilu wioski otwiera masowe wsparcie z tym celem.
@@ -153,6 +153,52 @@
 		}
 	}
 
+	// „Najmniej paczek z wioski”: wioska z planu, która po rozdziale wysyłałaby mniej niż minSend, dostaje
+	// brakującą część od wiosek, które wysyłają więcej. Najpierw ta sama jednostka (sumy partii bez zmian),
+	// potem inna jednostka z planu o tej samej wartości. Nikt nie spada przy tym poniżej minSend.
+	function fillMin(villages, w, minSend, inPlan) {
+		const d = v => deffOf(v.send, w);
+		const shift = (v, u, n) => { v.send[u] += n; v.load[BUILDING[u]] += n * BUILD[u]; };
+		const units = DEF.filter(u => w[u] > 0).sort((a, b) => w[b] - w[a]);
+		const maxW = Math.max(1, ...units.map(u => w[u]));
+		for (const v of villages) {
+			if (d(v) >= minSend) { continue; }
+			const donors = villages.filter(x => x !== v && d(x) > minSend).sort((a, b) => d(b) - d(a));
+			for (const x of donors) {
+				for (const u of units) {
+					const lack = minSend - d(v);
+					if (lack <= 0) { break; }
+					const n = Math.min(Math.ceil(lack / w[u]), x.send[u], v.cap[u] - v.send[u], Math.floor((d(x) - minSend) / w[u]));
+					if (n > 0) { shift(x, u, -n); shift(v, u, n); }
+				}
+				if (d(v) >= minSend) { break; }
+			}
+			if (d(v) >= minSend) { continue; }
+			// Zamiana: v dokłada jednostkę u, inne wioski oddają dokładnie tyle samo deffa w innych jednostkach
+			for (const u of units.filter(x => inPlan[x] && v.cap[x] > v.send[x])) {
+				const lack = minSend - d(v);
+				if (lack <= 0) { break; }
+				const least = Math.ceil(lack / w[u]);
+				for (let n = least; n <= Math.min(least + maxW, v.cap[u] - v.send[u]); n++) {
+					let rest = n * w[u];
+					const taken = [];
+					for (const x of donors) {
+						let spare = d(x) - minSend;
+						for (const q of units) {
+							const t = Math.min(x.send[q], Math.floor(Math.min(rest, spare) / w[q]));
+							if (t > 0) { taken.push([x, q, t]); rest -= t * w[q]; spare -= t * w[q]; }
+						}
+						if (!rest) { break; }
+					}
+					if (rest) { continue; }
+					taken.forEach(([x, q, t]) => shift(x, q, -t));
+					shift(v, u, n);
+					break;
+				}
+			}
+		}
+	}
+
 	// Partia, która dałaby mniej niż 5% deffa planu (np. 39 mieczy z 2 wiosek), to osobna runda
 	// wysyłania dla garstki wojsk. Jej deff przejmują pozostałe jednostki – tylko gdy da się go
 	// zastąpić dokładnie; partie nadal idą osobno według prędkości.
@@ -254,6 +300,7 @@
 			.sort((a, b) => holders(a) - holders(b) || target[b] / sumCap(b) - target[a] / sumCap(a));
 		for (const u of order) { spread(chosen, u, target[u]); }
 		rebalance(chosen);
+		if (o.minSend > 0) { fillMin(chosen, w, o.minSend, target); }
 
 		// Zwiad (osobna partia): z jak najmniejszej liczby wiosek – najpierw tych z największym zwiadem.
 		if (wantSpy > 0) {
@@ -279,7 +326,15 @@
 				batches[gi].rows.push({ id: v.id, send });
 			});
 		}
-		for (let i = batches.length - 1; i >= 0; i--) { if (!batches[i].rows.length) { batches.splice(i, 1); } }
+		for (let i = batches.length - 1; i >= 0; i--) {
+			const b = batches[i];
+			if (!b.rows.length) { batches.splice(i, 1); continue; }
+			// o.maxRows: najwyżej tyle wiosek w jednym formularzu; większa partia idzie w równych częściach
+			if (o.maxRows > 0 && b.rows.length > o.maxRows) {
+				const parts = Math.ceil(b.rows.length / o.maxRows), size = Math.ceil(b.rows.length / parts);
+				batches.splice(i, 1, ...Array.from({ length: parts }, (_, j) => ({ units: b.units.slice(), rows: b.rows.slice(j * size, (j + 1) * size) })));
+			}
+		}
 		const deff = deffOf(totals, w);
 		return {
 			rows: selected.map(v => ({ id: v.id, name: v.name, xy: v.xy, dist: v.dist, send: v.send })),
@@ -291,16 +346,18 @@
 
 	// Eksport czystej logiki do testów offline (Node); w grze ta gałąź się nie wykonuje.
 	if (typeof module === 'object' && module.exports && typeof document === 'undefined') {
-		module.exports = { makePlan, capsOf, apportion, rebuildOf, deffOf, UNITS, DEF, WEIGHT, BUILD, SPEED_GROUPS, zeros };
+		module.exports = { makePlan, fillMin, capsOf, apportion, rebuildOf, deffOf, UNITS, DEF, WEIGHT, BUILD, SPEED_GROUPS, zeros };
 		return;
 	}
 
 	// ======================= Część przeglądarkowa (DOM) =======================
 	const NS = 'po-planner-v1';
-	const VERSION = '1.6.1';
+	const VERSION = '1.6.2';
 	const PREF_KEY = 'planer-obstaw.settings.v1';
 	const PLAN_PREFIX = 'planer-obstaw.plan.v3:';
 	const PLAN_TTL_DAYS = 14;
+	// Na telefonie jeden formularz ma najwyżej tyle wiosek (bardzo duży formularz mógł zamykać aplikację)
+	const PHONE_BATCH = 50;
 	const gd = typeof game_data === 'object' && game_data ? game_data : {};
 	const PL = String(gd.locale || 'pl').indexOf('pl') === 0;
 	const tx = (pl, en) => (PL ? pl : en);   // po polsku na polskich światach, na innych po angielsku
@@ -362,6 +419,7 @@
 		if (!target) { throw Error(tx('Najpierw wybierz cel w grze.', 'Choose the target in the game first.')); }
 		const units = UNITS.filter(u => table.querySelector(`td[data-unit="${u}"][data-count]`));
 		const rows = [];
+		let unread = 0;   // wiersze, z których nie da się odczytać wioski
 		const lines = table.querySelectorAll('tr.call-village');
 		let fits = true;   // czy czasy w tabeli dotyczą tego celu (na telefonie cel można wpisać z palca)
 		for (const tr of lines) {
@@ -369,9 +427,10 @@
 			const cell = tr.querySelector('td');
 			const name = (cell?.querySelector('a') || cell)?.textContent.trim().replace(/\s+/g, ' ') || '';
 			const xy = coordOf(name);
-			if (!id || !xy || (xy[0] === target[0] && xy[1] === target[1])) { continue; }
+			if (!id || !xy) { unread++; continue; }
+			if (xy[0] === target[0] && xy[1] === target[1]) { continue; }
 			const dist = Math.hypot(xy[0] - target[0], xy[1] - target[1]);
-			const shown = tr.children[1]?.textContent.trim() || '';
+			const shown = tr.children[1] && !tr.children[1].hasAttribute('data-unit') ? tr.children[1].textContent.trim() : '';
 			const margin = /[.,]/.test(shown) ? 0.06 : 0.6;   // gra zaokrągla odległość
 			if (/^\d+([.,]\d+)?$/.test(shown) && Math.abs(parseFloat(shown.replace(',', '.')) - dist) > margin) { fits = false; }
 			const counts = zeros(), times = {};
@@ -383,7 +442,7 @@
 			rows.push({ id, name, xy, dist, counts, times });
 		}
 		if (!fits) { rows.forEach(r => { r.times = {}; }); }
-		return { form, table, target, key: target.join('|'), rows, units, lines: lines.length, fits };
+		return { form, table, target, key: target.join('|'), rows, units, lines: lines.length, fits, unread };
 	}
 
 	// Aktywna grupa: na komputerze pogrubiona pozycja menu, na telefonie lista rozwijana
@@ -434,7 +493,7 @@
 	// Napisy przycisków gry bierzemy ze strony, żeby w podpowiedziach były takie same
 	const SEND = document.querySelector('#place_call_form_submit')?.value?.trim() || tx('Wysyłanie wsparcia', 'Send Support');
 	const icon = u => {
-		const src = model.table.querySelector(`img[src*="unit_${u}."]`)?.src || `${window.image_base || '/graphic/'}unit/unit_${u}.png`;
+		const src = model.table.querySelector(`img[src*="unit_${u}."], img[src*="unit_${u}@"]`)?.src || `${window.image_base || '/graphic/'}unit/unit_${u}.png`;
 		return `<img src="${esc(src)}" title="${UNIT_NAMES[u]}" alt="${UNIT_NAMES[u]}" width="18" height="18">`;
 	};
 
@@ -487,7 +546,7 @@
 		const okBatch = b => b && Array.isArray(b.units) && b.units.every(u => UNITS.includes(u)) && Array.isArray(b.rows) && b.rows.length &&
 			b.rows.every(r => Array.isArray(r) && r.length === UNITS.length + 1 && /^\d+$/.test(String(r[0])) && r.slice(1).every(isCount));
 		if (!p.batches.every(okBatch) || !isUnits(p.totals) || !isUnits(p.shortage)) { return null; }
-		if (![p.deff, p.wantDeff, p.wantSpy, o.deff, o.spy, o.packSize].every(isCount)) { return null; }
+		if (![p.deff, p.wantDeff, p.wantSpy, o.deff, o.spy, o.packSize].every(isCount) || !o.packSize) { return null; }
 		if (!o.weights || !o.reserve || !o.enabled) { return null; }
 		s.done = [...new Set(s.done)].filter(i => p.batches[i]);
 		const got = {};
@@ -511,7 +570,7 @@
 		// po „Wróć do celu” sprawdzamy, czy gra naprawdę otworzyła właściwy cel
 		if (last?.back && Date.now() - last.back < 12e4) {
 			writeMine({ ...last, back: 0 });
-			if (last.target !== model.key) { return { ...last, id: null }; }
+			if (last.target !== model.key) { return /^\d{1,3}\|\d{1,3}$/.test(last.target) ? { ...last, id: null } : null; }
 		}
 		if (!list.length || !last || !/^\d{1,3}\|\d{1,3}$/.test(last.target) || !(Date.now() - last.at < 6e5)) { return null; }
 		const key = `${PLAN_PREFIX}${scope}:${last.target}`, plan = readJson(key);
@@ -843,18 +902,20 @@
 		}
 		if (!o.enabled.spy) { o.spy = 0; }
 		if (!defUnits.some(u => o.enabled[u])) { o.deff = 0; }
-		o.limit = integer('limit', 1000); o.minPacks = integer('minPacks', 1e5); o.maxPct = integer('maxPct', 100);
+		o.limit = integer('limit', 1e5); o.minPacks = integer('minPacks', 1e5); o.maxPct = integer('maxPct', 100);
 		for (const u of defUnits) { o.weights[u] = integer('w_' + u, 100); }
 		o.strategy = F.strategy.value; o.split = F.split.checked;
 		o.minSend = o.minPacks * o.packSize;
 		return o;
 	}
 	function checkOptions(o) {
+		if (!model.rows.length) { throw Error(model.unread ? tx('Nie umiem odczytać wiosek z tej strony.', 'The villages on this page could not be read.') : tx('W tej grupie nie ma wiosek, z których można wysłać wsparcie.', 'This group has no villages that can send support.')); }
 		if (!units.some(u => o.enabled[u])) { throw Error(tx('Zaznacz choć jedną jednostkę.', 'Select at least one unit.')); }
 		if (!o.deff && !o.spy) { throw fieldError(o.inputMode === 'units' ? F.deff : F.packs, o.inputMode === 'units' ? tx('Wpisz, ile deffa wysłać.', 'Enter how much defense to send.') : tx('Wpisz, ile paczek wysłać.', 'Enter how many packs to send.')); }
 		if (!o.limit) { throw fieldError(F.limit, tx('Liczba wiosek musi być większa od 0.', 'The number of villages must be greater than 0.')); }
 		if (!o.maxPct) { throw fieldError(F.maxPct, tx('Procent wojsk musi być większy od 0.', 'The percent of troops must be greater than 0.')); }
 		if (o.before != null && o.before < o.now) { throw fieldError(F.beforeH, tx('Czas dotarcia „do” już minął.', 'The arrival time “to” has already passed.')); }
+		if ((o.before != null || o.after != null) && model.fits && model.rows.length && !model.rows.some(r => units.some(u => r.times[u] != null))) { throw Error(tx('Nie widzę czasu przejazdu wojsk. Zaznacz „Dowolnie” albo odśwież stronę.', 'The travel time of the troops is not visible. Choose “Any time” or refresh the page.')); }
 		if ((o.before != null || o.after != null) && !model.fits) { throw Error(tx('Czasy w tabeli gry są dla innego celu. Wybierz cel jeszcze raz i odśwież stronę.', 'The times in the game table are for another target. Choose the target again and refresh the page.')); }
 	}
 	// Po tym poznajemy, że ustawienia zmieniły się od czasu planu
@@ -1154,9 +1215,11 @@
 	function renderNotice() {
 		const none = !model.rows.some(r => DEF.some(u => r.counts[u] > 0 && (!OFF.includes(u) || ON[u]?.checked)));
 		const text = [];
+		if (model.unread) { text.push(tx(`nie umiem odczytać ${model.unread === 1 ? '1 wioski' : fmt(model.unread) + ' wiosek'} z tej strony, plan ich nie obejmie.`, `${vil(model.unread)} on this page could not be read and will not be in the plan.`)); }
 		if (full === 'no') { text.push(tx('to nie są wszystkie wioski z tej grupy.', 'these are not all villages of this group.')); }
 		if (full === 'maybe') { text.push(tx('ta grupa może mieć więcej wiosek, niż tu widać.', 'this group may have more villages than shown here.')); }
-		if (none) { text.push(full === 'yes' ? tx('w tych wioskach nie ma wolnego deffa. Wybierz inną grupę.', 'there is no free defense in these villages. Choose another group.') : tx('Na tej stronie żadna wioska nie ma wolnego deffa.', 'No village on this page has free defense.')); }
+		if (!model.rows.length) { if (!model.unread) { text.push(tx('w tej grupie nie ma wiosek, z których można wysłać wsparcie.', 'this group has no villages that can send support.')); } }
+		else if (none) { text.push(full === 'yes' ? tx('w tych wioskach nie ma wolnego deffa. Wybierz inną grupę.', 'there is no free defense in these villages. Choose another group.') : tx('Na tej stronie żadna wioska nie ma wolnego deffa.', 'No village on this page has free defense.')); }
 		const size = pageSizeInput();
 		const canShow = full !== 'yes' && size && Number(size.value) < 1000;
 		if (full !== 'yes' && !canShow) { text.push(tx('Wybierz w grze mniejszą grupę.', 'Choose a smaller group in the game.')); }
@@ -1300,7 +1363,7 @@
 		const o = readOptions();
 		checkOptions(o);
 		const before = topUp ? sentAll() : zeros();
-		const plan = makePlan(model.rows, { ...o, already: before });
+		const plan = makePlan(model.rows, { ...o, already: before, maxRows: window.mobile || document.getElementById('mobileContent') ? PHONE_BATCH : 0 });
 		if (!plan.wantDeff && !plan.wantSpy) { throw Error(tx('Wysłano już tyle, ile trzeba.', 'Enough has already been sent.')); }
 		if (!plan.batches.length || (plan.wantDeff && !plan.deff && !plan.totals.spy)) { throw Error(tx('Nie ma czego wysłać. ', 'There is nothing to send. ') + reason(o, !plan.wantDeff, plan.wantDeff, plan.missingDeff)); }
 		const deffs = plan.rows.map(r => deffOf(r.send, o.weights)).filter(x => x > 0);
@@ -1480,7 +1543,7 @@
 		if (wrongTarget) {
 			const id = /^\d+$/.test(wrongTarget.id || '');
 			$k('body').hidden = act('toggle').hidden = true;
-			ask(`<span class="warn">${tx('Na tej stronie jest inny cel. Gra zmienia go sama, gdy którejś wiosce brakuje wojsk.', 'This page has a different target. The game changes it by itself when a village has too few troops.')}</span> ${tx(`Twój cel to ${wrongTarget.target}.`, `Your target is ${wrongTarget.target}.`)}${id ? '' : ' ' + tx('Wybierz go w grze i uruchom skrypt ponownie.', 'Choose it in the game and run the script again.')}`, [
+			ask(`<span class="warn">${tx('Na tej stronie jest inny cel. Gra zmienia go sama, gdy którejś wiosce brakuje wojsk.', 'This page has a different target. The game changes it by itself when a village has too few troops.')}</span> ${esc(tx(`Twój cel to ${wrongTarget.target}.`, `Your target is ${wrongTarget.target}.`))}${id ? '' : ' ' + tx('Wybierz go w grze i uruchom skrypt ponownie.', 'Choose it in the game and run the script again.')}`, [
 				...(id ? [[tx(`Wróć do celu ${wrongTarget.target}`, `Back to target ${wrongTarget.target}`), goBack]] : []),
 				[tx('Zostań przy tym celu', 'Stay with this target'), () => { wrongTarget = null; $k('body').hidden = act('toggle').hidden = false; }]
 			]);
