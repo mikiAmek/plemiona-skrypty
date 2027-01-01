@@ -1,11 +1,11 @@
-/* Numerator Wiosek v1.4.4 • Mavionis
+/* Numerator Wiosek v1.4.5 • Mavionis
    Podgląd nie zmienia nazw. Każdy krok wymaga osobnego działania użytkownika. */
 (function(){
 'use strict';
 const gd=typeof window==='undefined'?{}:window.game_data||{};
 const isPL=/^pl(?:[_-]|$)/i.test(gd.locale||gd.market||'');
 const tx=(pl,en)=>isPL?pl:en;
-const NS='NumeratorWiosek', V='1.4.4';
+const NS='NumeratorWiosek', V='1.4.5';
 	const DEFAULTS = {firstLetter:'A',
 		style: 'letters',     // 'letters' – litera grupy + numer; 'textnr' – tekst + numer; 'nr' – tylko numer; 'same' – ta sama nazwa; 'custom' – własny wzór
 		text: tx('Wioska','Village'),
@@ -785,6 +785,7 @@ function secure(p){
  if(!p.restore&&JSON.stringify(hist[0]?.names)!==JSON.stringify(snap.names))hist=[snap,...hist].slice(0,5);
  put('backups',hist);listCopies();
  if(!p.restore){
+  put('settings',getSettings()); // także ustawienia, których gracz nie ruszał: po odświeżeniu mają być te same
   p.book.blocks=p.blocks;p.book.centers=p.centers;p.book.old=p.old;p.book.nums=p.nums;p.book.start=p.start;
   for(const r of p.rows)if(r.old===r.target&&r.nr!=null)p.book.reg[r.id]={name:r.target,nr:r.nr,code:r.letter?r.baseCode:undefined};
   put('book136',p.book);
@@ -876,7 +877,7 @@ function init(){
  try{saved=get('settings',null)}catch(e){broken=e}
  settings={...DEFAULTS,...(saved||{})};
  // Po aktualizacji z 1.3.4 bez zapisanych ustawień zostaje jej domyślny format „Wioska 001”
- if(!saved&&(localStorage.getItem(prefix+'backups')||localStorage.getItem(prefix+'plan')))settings.style='textnr';
+ if(!saved&&!localStorage.getItem(prefix+'book136')&&(localStorage.getItem(prefix+'backups')||localStorage.getItem(prefix+'plan')))settings.style='textnr';
  for(const k of ['style','firstLetter','digits','mode','gap','origin','point','text','pattern'])find(k).value=settings[k];
  find('policy').value=settings.policy||(settings.keep===false?'reset':'keep');
  loadPoints(settings);
@@ -889,6 +890,7 @@ find('copies').appendChild(resetBtn);
 resetBtn.onclick=()=>{
  if(busy||!confirm(tx('Usunąć ustawienia i rejestr numeracji? Kopie pozostaną.','Reset settings and numbering history? Backups will be kept.')))return;
  try{invalidate();for(const k of ['book136','settings','active136','confirmed138'])localStorage.removeItem(prefix+k);
+  put('settings',{}); // po wyczyszczeniu obowiązują ustawienia domyślne tej wersji, nie format z 1.3.4
   // uszkodzone kopie odkładamy pod inną nazwę, żeby nie blokowały skryptu
   for(const k of ['original','backups']){
    let good=false;try{const v=get(k,null);good=v===null||(k==='original'?namesOK(v):Array.isArray(v)&&v.every(namesOK))}catch{}
