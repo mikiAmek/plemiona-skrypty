@@ -281,11 +281,7 @@
 		const pause = async () => { if (performance.now() - lastPause > 50) { await new Promise(done => setTimeout(done, 0)); lastPause = performance.now(); } };
 
 		// targetSec ustawione → najwięcej łupu z powrotem najpóźniej po tym czasie; brak → najwięcej łupu na godzinę (w zakresie `range`)
-		// fracs (tylko z targetSec): jakie części zestawu wracającego dokładnie po targetSec sprawdzić; mniejszy zestaw wraca
-		// wcześniej, ale stać na niego więcej wiosek
-		async function search(pool, targetSec, range, fracs) {
-			const exact = !fracs;   // bez fracs: tylko zestaw wracający dokładnie po targetSec (jak dotąd)
-			if (exact) { fracs = [1]; }
+		async function search(pool, targetSec, range) {
 			let tooShort = false, tooSmall = false, tooBig = false;
 			const poolLevels = levels.filter(id => pool.some(x => x.free.includes(id))).reverse();
 			const make = (lv, m, sc) => {
@@ -309,9 +305,9 @@
 			const tryMix = (lv, m, sc) => {
 				let best = null;
 				for (const f of targetSec ? factors : [1]) {
-					const size = targetSec ? scaleFor(lv, m, f) * sc : sc;
+					const size = targetSec ? scaleFor(lv, m, f) : sc;
 					const got = size ? rate(lv, make(lv, m, size)) : null;
-					if (got && (!best || got.score > best.score)) { best = got; best.m = m.map(n => n * size); best.frac = sc; }
+					if (got && (!best || got.score > best.score)) { best = got; best.m = m.map(n => n * size); }
 				}
 				return best;
 			};
@@ -322,8 +318,8 @@
 				const lv = poolLevels.filter((_, i) => mask & (1 << i));
 				for (const m of mixes) {
 					let best = null;
-					for (let k = 0; k < (targetSec ? fracs.length : 31); k++) {
-						const got = tryMix(lv, m, targetSec ? fracs[k] : 0.02 * Math.pow(50, k / 30));   // 0,02 … 1 wojsk tej mieszanki
+					for (let k = 0; k <= (targetSec ? 0 : 30); k++) {
+						const got = tryMix(lv, m, 0.02 * Math.pow(50, k / 30));   // 0,02 … 1 wojsk tej mieszanki
 						if (got && (!best || got.score > best.score)) { best = got; }
 					}
 					if (best) { top.push(best); }
@@ -338,14 +334,13 @@
 				for (const jump of [0.25, 0.08, 0.025, 0.008]) {
 					for (let better = true, round = 0; better && round < 12; round++) {
 						better = false;
-						for (let k = targetSec && exact ? 0 : -1; k < U; k++) {
+						for (let k = targetSec ? 0 : -1; k < U; k++) {
 							for (const dir of [1 + jump, 1 / (1 + jump), 0]) {
 								if (k < 0 && !dir) { continue; }
 								const cur = top[n].m, min = jump * Math.max(...cur) * 0.1;
 								const m = cur.map((v, i) => (k >= 0 && i !== k ? v : dir > 1 && !v ? min : v * dir));
 								if (!m.some(v => v > 0)) { continue; }
-								// z targetSec wielkość całego zestawu to część zestawu „dokładnie na czas” (najwyżej 1)
-								const got = tryMix(top[n].lv, m, !targetSec ? 1 : k < 0 ? Math.min(1, top[n].frac * dir) : top[n].frac);
+								const got = tryMix(top[n].lv, m, 1);
 								if (got && got.score > top[n].score * 1.00001) { top[n] = got; better = true; }
 							}
 						}
@@ -357,7 +352,7 @@
 			// śladowe ilości jednostki (np. 2 topory) tylko zaśmiecają zestaw: bez niej, jeśli wynik prawie się nie zmienia
 			for (let k = 0; found && k < U; k++) {
 				if (!found.m[k] || found.m[k] * carry[k] > sum(found.m, carry) * 0.03) { continue; }
-				const got = tryMix(found.lv, found.m.map((v, i) => (i === k ? 0 : v)), targetSec ? found.frac : 1);
+				const got = tryMix(found.lv, found.m.map((v, i) => (i === k ? 0 : v)), 1);
 				if (got && got.score > found.score * 0.995) { found = got; }
 			}
 			if (found) { await topUp(found, rate); }
@@ -416,10 +411,8 @@
 		} else if (settings.mode === 'time') {
 			if (settings.hoursValid === false) { throw tx('Nieprawidłowy czas. Wpisz liczbę godzin i minut, razem najwyżej 24 godziny.', 'Invalid time. Enter the number of hours and minutes, 24 hours at most.'); }
 			limit = settings.hours * 3600;
-			// dwa przebiegi: zestaw dokładnie na czas (jak dotąd) i zestawy mniejsze, na które stać więcej wiosek; wygrywa większy łup
 			const got = await search(active, limit);
-			const part = await search(active, limit, null, [0.8, 0.6, 0.42, 0.28, 0.16, 0.08]);
-			best = part.found && (!got.found || part.found.score > got.found.score) ? part.found : got.found;
+			best = got.found;
 			if (!best) {
 				throw got.tooShort && !got.tooBig && !got.tooSmall
 					? tx('Ten czas jest za krótki. Minimum to ok. ', 'This time is too short. The minimum is about ') + fmtTime(Math.min(...levels.map(id => duration(data.options[id], 0)))) + '.'
