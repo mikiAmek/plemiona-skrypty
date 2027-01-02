@@ -356,8 +356,9 @@
 	const PREF_KEY = 'planer-obstaw.settings.v1';
 	const PLAN_PREFIX = 'planer-obstaw.plan.v3:';
 	const PLAN_TTL_DAYS = 14;
-	// Na telefonie jeden formularz ma najwyżej tyle wiosek (bardzo duży formularz mógł zamykać aplikację)
-	const PHONE_BATCH = 50;
+	// Na telefonie jeden formularz może mieć najwyżej tyle wiosek; 0 = bez limitu. Wyłączone, dopóki nie wiadomo,
+	// czy duży formularz naprawdę zamyka aplikację (wtedy wpisać np. 50).
+	const PHONE_BATCH = 0;
 	const gd = typeof game_data === 'object' && game_data ? game_data : {};
 	const PL = String(gd.locale || 'pl').indexOf('pl') === 0;
 	const tx = (pl, en) => (PL ? pl : en);   // po polsku na polskich światach, na innych po angielsku

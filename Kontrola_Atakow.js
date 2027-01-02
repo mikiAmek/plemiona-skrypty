@@ -295,7 +295,7 @@
 	function targetHtml(t) {
 		const list = t.commands.filter(FILTERS[state.filter].test);
 		if (!list.length && state.filter !== 'all') { return ''; }
-		const info = [`ataki: ${t.listFound ? t.commands.length : '?'}`, ...(t.cancelled.length ? [`wycofane: ${t.cancelled.length}`] : []), `stan z ${formatTime(t.checkedAt + serverOffset()).slice(6, 14)}`].join(' · ');
+		const info = [`ataki: ${t.commands.length}`, ...(t.cancelled.length ? [`wycofane: ${t.cancelled.length}`] : []), `stan z ${formatTime(t.checkedAt + serverOffset()).slice(6, 14)}`].join(' · ');
 		return `<div class="ka-target" data-coord="${t.coord}">
 			<div class="ka-title"><b>${t.coord}</b><span class="ka-muted">${info}</span><a href="#" class="ka-recheck">Wczytaj ponownie</a></div>
 			${t.incomplete ? '<div class="ka-error" style="padding:3px 8px">Nie udało się odczytać wszystkich rozkazów – może ich być więcej.</div>' : ''}
